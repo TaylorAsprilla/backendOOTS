@@ -11,6 +11,7 @@ import {
   IsBoolean,
   IsDateString,
   IsInt,
+  Matches,
 } from 'class-validator';
 import { Type } from 'class-transformer';
 import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
@@ -999,4 +1000,30 @@ export class CaseResponseDto {
 
   @ApiProperty({ description: 'Fecha de última actualización' })
   updatedAt!: Date;
+}
+
+/** Próxima cita de seguimiento de un caso (registro rápido). */
+export class SetAppointmentDto {
+  @ApiProperty({
+    description: 'Fecha de la cita (AAAA-MM-DD). null quita la cita.',
+    example: '2026-12-15',
+    nullable: true,
+  })
+  @ValidateIf((o: SetAppointmentDto) => o.appointmentDate !== null)
+  @Matches(/^\d{4}-\d{2}-\d{2}$/, {
+    message: 'La fecha debe tener formato AAAA-MM-DD',
+  })
+  appointmentDate!: string | null;
+
+  @ApiProperty({
+    description: 'Hora de la cita (HH:mm). Opcional.',
+    example: '09:30',
+    required: false,
+    nullable: true,
+  })
+  @IsOptional()
+  @Matches(/^([01]\d|2[0-3]):[0-5]\d$/, {
+    message: 'La hora debe tener formato HH:mm',
+  })
+  appointmentTime?: string | null;
 }

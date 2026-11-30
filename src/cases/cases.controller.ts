@@ -3,6 +3,7 @@ import {
   Post,
   Get,
   Patch,
+  Put,
   Param,
   Body,
   Query,
@@ -37,6 +38,7 @@ import {
   SubmitTransferReportDto,
   TransferCaseDto,
   CreateProgressNoteDto,
+  SetAppointmentDto,
   ApproveTransferDto,
   RejectTransferDto,
   CaseResponseDto,
@@ -827,6 +829,23 @@ export class CasesController {
     @CurrentUser() currentUser: User,
   ) {
     return await this.casesService.addProgressNote(id, dto, currentUser);
+  }
+
+  @Put(':id/appointment')
+  @SetMetadata(SKIP_ROLE_COUNTRY_GUARD, true)
+  @ApiBearerAuth('access-token')
+  @ApiOperation({
+    summary: 'Agendar, cambiar o quitar la próxima cita de seguimiento',
+    description:
+      'Registro rápido para la agenda. Solo el profesional responsable del caso, con el caso abierto. appointmentDate=null quita la cita.',
+  })
+  @ApiBody({ type: SetAppointmentDto })
+  async setNextAppointment(
+    @Param('id', ParseIntPipe) id: number,
+    @Body() dto: SetAppointmentDto,
+    @CurrentUser() currentUser: User,
+  ) {
+    return await this.casesService.setNextAppointment(id, dto, currentUser);
   }
 
   @Patch(':id')

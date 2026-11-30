@@ -40,6 +40,7 @@ import {
   SubmitTransferReportDto,
   TransferCaseDto,
   CreateProgressNoteDto,
+  SetAppointmentDto,
 } from './dto/case.dto';
 import {
   CASE_ASSIGNABLE_ROLES,
@@ -567,6 +568,79 @@ export class CasesService {
     ) {
       throw new ForbiddenException('No tiene acceso a este caso');
     }
+  }
+
+  /**
+   * Fija, cambia o quita la próxima cita de seguimiento de un caso sin abrir
+   * el formulario completo (es lo que alimenta la agenda y "Mi día"). Solo el
+   * responsable del caso (o ADMIN_COUNTRY de su país), con el caso abierto.
+   * Se guarda en el plan de seguimiento del caso; si no tiene, se crea uno.
+   */
+  async setNextAppointment(
+    caseId: number,
+    dto: SetAppointmentDto,
+    currentUser: User,
+  ): Promise<{
+    caseId: number;
+    appointmentDate: string | null;
+    appointmentTime: string | null;
+  }> {
+    if (getScopedCountryId(currentUser) !== undefined) {
+      await this.findOne(caseId, currentUser);
+    }
+    const date = dto.appointmentDate ?? null;
+    const time = date ? (dto.appointmentTime ?? null) : null;
+
+    const caseEntity = await this.dataSource.transaction(async (manager) => {
+      const locked = await this.documentHistory.lockCase(manager, caseId);
+      this.assertCaseCreator(locked, currentUser.id, currentUser);
+      this.documentHistory.assertOpen(locked);
+      if (locked.caseType === CaseType.BRIEF_CONSULTATION) {
+        throw new BadRequestException(
+          'Una consulta breve no tiene plan de seguimiento ni citas',
+        );
+      }
+
+      const plans = manager.getRepository(FollowUpPlan);
+      const plan = await plans.findOne({
+        where: { caseId },
+        order: { id: 'DESC' },
+      });
+      if (plan) {
+        await plans.update(plan.id, {
+          orientationAppointment: date !== null,
+          // typeorm guarda la fecha tal cual (columna DATE)
+          appointmentDate: (date ?? null) as unknown as Date,
+          appointmentTime: (time ?? null) as unknown as string,
+        });
+      } else if (date !== null) {
+        await plans.save(
+          plans.create({
+            caseId,
+            orientationAppointment: true,
+            appointmentDate: date as unknown as Date,
+            appointmentTime: time ?? undefined,
+          }),
+        );
+      }
+      return locked;
+    });
+
+    if (this.notifications && date !== null) {
+      // Si la agenda otra persona (ADMIN_COUNTRY), se avisa al responsable
+      await this.notifications.notify({
+        recipientIds: [caseEntity.assignedToId ?? caseEntity.createdById],
+        actorId: currentUser.id,
+        type: NotificationType.CASE,
+        title: 'Cita de seguimiento agendada',
+        message: `Se agendó una cita para ${this.caseLabel(caseEntity)} el ${date}${time ? ` a las ${time}` : ''}.`,
+        entityType: NotificationEntityType.CASE,
+        entityId: caseEntity.id,
+        actionUrl: '/cases/agenda',
+        eventKey: `case:${caseEntity.id}:appointment:${date}:${time ?? ''}`,
+      });
+    }
+    return { caseId, appointmentDate: date, appointmentTime: time };
   }
 
   /**
@@ -2046,6 +2120,7 @@ export class CasesService {
       followUpPlans: caseEntity.followUpPlans?.map((plan) => ({
         orientationAppointment: plan.orientationAppointment,
         appointmentDate: plan.appointmentDate,
+        appointmentTime: plan.appointmentTime ?? null,
       })),
       createdById: caseEntity.createdById,
       // Responsable actual (cambia al aprobar una transferencia)

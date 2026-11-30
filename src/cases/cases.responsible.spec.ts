@@ -1,10 +1,16 @@
-import { ConflictException, ForbiddenException } from '@nestjs/common';
+import {
+  BadRequestException,
+  ConflictException,
+  ForbiddenException,
+} from '@nestjs/common';
 import { DataSource, EntityManager, Repository } from 'typeorm';
 import { CaseStatus } from '../common/enums';
 import { Role } from '../common/enums/role.enum';
 import { Case } from '../participants/entities/case.entity';
 import { Participant } from '../participants/entities/participant.entity';
 import { ProgressNote } from '../participants/entities/progress-note.entity';
+import { FollowUpPlan } from '../participants/entities/follow-up-plan.entity';
+import { CaseType } from '../common/enums';
 import { User } from '../users/entities/user.entity';
 import { CaseDocumentHistoryService } from './case-document-history.service';
 import { CasesService, RESPONSIBLE_IS_USER } from './cases.service';
@@ -282,6 +288,118 @@ describe('CasesService - responsable actual del caso', () => {
       );
       expect(query.where).not.toHaveBeenCalled();
       expect(query.take).toHaveBeenCalledWith(100);
+    });
+  });
+
+  describe('agendar la próxima cita', () => {
+    const buildPlans = (entity: Partial<Case>, existing?: { id: number }) => {
+      const plans = {
+        findOne: jest.fn().mockResolvedValue(existing ?? null),
+        update: jest.fn().mockResolvedValue({ affected: 1 }),
+        create: jest.fn((values: unknown) => values),
+        save: jest.fn((values: unknown) => Promise.resolve(values)),
+      };
+      const manager = {
+        getRepository: jest.fn((target: unknown) =>
+          target === FollowUpPlan ? plans : {},
+        ),
+      } as unknown as EntityManager;
+      const dataSource = {
+        transaction: jest.fn((cb: (m: EntityManager) => Promise<unknown>) =>
+          cb(manager),
+        ),
+      } as unknown as DataSource;
+      const history = new CaseDocumentHistoryService(dataSource);
+      jest.spyOn(history, 'lockCase').mockResolvedValue(entity as Case);
+      const service = new CasesService(
+        {} as Repository<Case>,
+        {} as Repository<Participant>,
+        dataSource,
+        history,
+      );
+      return { service, plans };
+    };
+    const responsible = user(50, Role.PSICOLOGO);
+
+    it('crea el plan de seguimiento con la cita si el caso no tenía', async () => {
+      const { service, plans } = buildPlans(transferred());
+      await expect(
+        service.setNextAppointment(
+          4,
+          { appointmentDate: '2026-12-15', appointmentTime: '09:30' },
+          responsible,
+        ),
+      ).resolves.toEqual({
+        caseId: 4,
+        appointmentDate: '2026-12-15',
+        appointmentTime: '09:30',
+      });
+      expect(plans.save).toHaveBeenCalledWith(
+        expect.objectContaining({
+          caseId: 4,
+          orientationAppointment: true,
+          appointmentDate: '2026-12-15',
+          appointmentTime: '09:30',
+        }),
+      );
+      expect(plans.update).not.toHaveBeenCalled();
+    });
+
+    it('cambia la cita en el plan existente, sin crear otro', async () => {
+      const { service, plans } = buildPlans(transferred(), { id: 9 });
+      await service.setNextAppointment(4, { appointmentDate: '2026-12-20' }, responsible);
+      expect(plans.update).toHaveBeenCalledWith(9, {
+        orientationAppointment: true,
+        appointmentDate: '2026-12-20',
+        appointmentTime: null,
+      });
+      expect(plans.save).not.toHaveBeenCalled();
+    });
+
+    it('quita la cita con fecha null y no crea un plan vacío', async () => {
+      const withPlan = buildPlans(transferred(), { id: 9 });
+      await withPlan.service.setNextAppointment(
+        4,
+        { appointmentDate: null, appointmentTime: '09:30' },
+        responsible,
+      );
+      expect(withPlan.plans.update).toHaveBeenCalledWith(9, {
+        orientationAppointment: false,
+        appointmentDate: null,
+        appointmentTime: null,
+      });
+      const withoutPlan = buildPlans(transferred());
+      await withoutPlan.service.setNextAppointment(4, { appointmentDate: null }, responsible);
+      expect(withoutPlan.plans.save).not.toHaveBeenCalled();
+      expect(withoutPlan.plans.update).not.toHaveBeenCalled();
+    });
+
+    it('solo la agenda el responsable del caso', async () => {
+      const { service, plans } = buildPlans(transferred());
+      await expect(
+        service.setNextAppointment(
+          4,
+          { appointmentDate: '2026-12-15' },
+          user(7, Role.TRABAJO_SOCIAL),
+        ),
+      ).rejects.toBeInstanceOf(ForbiddenException);
+      expect(plans.save).not.toHaveBeenCalled();
+    });
+
+    it('no se agenda en un caso cerrado ni en una consulta breve', async () => {
+      const closed = buildPlans({ ...transferred(), status: CaseStatus.CLOSED });
+      await expect(
+        closed.service.setNextAppointment(4, { appointmentDate: '2026-12-15' }, responsible),
+      ).rejects.toBeInstanceOf(ConflictException);
+      const brief = buildPlans({
+        ...transferred(),
+        caseType: CaseType.BRIEF_CONSULTATION,
+      });
+      await expect(
+        brief.service.setNextAppointment(4, { appointmentDate: '2026-12-15' }, responsible),
+      ).rejects.toBeInstanceOf(BadRequestException);
+      expect(closed.plans.save).not.toHaveBeenCalled();
+      expect(brief.plans.save).not.toHaveBeenCalled();
     });
   });
 });
