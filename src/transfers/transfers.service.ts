@@ -7,6 +7,7 @@ import {
 import { Case } from '../participants/entities/case.entity';
 import { Role } from '../common/enums/role.enum';
 import { getScopedCountryId } from '../common/utils/country-access';
+import { applyCaseCountryScope } from '../common/utils/responsible-scope';
 import { User } from '../users/entities/user.entity';
 import { ListTransfersDto, TransferSummaryDto } from './dto/list-transfers.dto';
 
@@ -35,7 +36,8 @@ export class TransfersService {
    * Limita la consulta a lo que `user` puede ver. Espera los alias `c` (caso)
    * y `p` (participante).
    * - ADMIN: sin límite.
-   * - ADMIN_COUNTRY, SUPERVISOR, COORDINADOR: solo su país (del usuario autenticado).
+   * - ADMIN_COUNTRY, SUPERVISOR, COORDINADOR: solo su país (participante de su
+   *   país y profesional a cargo del caso de su país; ver responsible-scope.ts).
    * - Resto (PSICOLOGO, ORIENTADOR, TRABAJO_SOCIAL, USER): solo los casos que
    *   tienen asignados hoy (responsable actual = assignedToId, o quien lo creó
    *   si nunca se asignó).
@@ -46,11 +48,9 @@ export class TransfersService {
   ): SelectQueryBuilder<T> {
     if (user.role?.name === Role.ADMIN) return qb;
 
-    const countryId = getScopedCountryId(user);
-    if (countryId !== undefined) {
-      return qb.andWhere('p.countryId = :scopeCountryId', {
-        scopeCountryId: countryId,
-      });
+    if (getScopedCountryId(user) !== undefined) {
+      // Participante de su país y profesional a cargo del caso de su país
+      return applyCaseCountryScope(qb, user, 'c', 'p');
     }
 
     return qb.andWhere(

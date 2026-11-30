@@ -14,7 +14,7 @@ import { Participant } from '../participants/entities/participant.entity';
 import { User } from '../users/entities/user.entity';
 import { CaseDiscussion } from '../case-discussions/entities/case-discussion.entity';
 import { CaseDocumentHistory } from './entities/case-document-history.entity';
-import { countryScope, getScopedCountryId } from '../common/utils/country-access';
+import { assertCaseInScope } from '../common/utils/responsible-scope';
 
 export type CaseDocumentKind =
   | 'full'
@@ -376,18 +376,8 @@ export class CaseDocumentHistoryService {
         select: { caseId: true, countryId: true },
       });
       this.assertCanDownload(caseEntity, scope?.countryId, user);
-      if (getScopedCountryId(user) !== undefined) {
-        if (!caseEntity.participantId) {
-          throw new ForbiddenException('El caso no tiene un participante autorizado');
-        }
-        const participantInCountry = await manager.count(Participant, {
-          where: { id: caseEntity.participantId, ...countryScope(user) },
-          withDeleted: true,
-        });
-        if (!participantInCountry) {
-          throw new ForbiddenException('Solo puede acceder a datos de su país');
-        }
-      }
+      // Roles de país: participante de su país y profesional a cargo de su país
+      await assertCaseInScope(manager, user, caseEntity.id);
       const history = await this.requireHistory(manager, caseId);
       if (caseEntity.status === CaseStatus.CLOSED) {
         if (!history.closedSnapshot)

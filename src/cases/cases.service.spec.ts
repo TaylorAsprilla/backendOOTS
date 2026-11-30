@@ -9,6 +9,10 @@ import { Participant } from '../participants/entities/participant.entity';
 import { Case } from '../participants/entities/case.entity';
 import { User } from '../users/entities/user.entity';
 import { CasesService, RESPONSIBLE_IS_USER } from './cases.service';
+import {
+  fakeResponsibleScope,
+  ScopeFacts,
+} from '../common/utils/responsible-scope-fake-spec';
 import { TransferStatus } from './entities/case-transfer.entity';
 import { CaseDocumentHistoryService } from './case-document-history.service';
 
@@ -16,6 +20,22 @@ describe('CasesService edit access control and closing', () => {
   const countryAdmin = Object.assign(new User(), {
     id: 99, countryId: 3, role: { name: Role.ADMIN_COUNTRY },
   });
+
+  // Datos con los que se evalúa el alcance por país (participante y profesional
+  // a cargo). Por defecto: país 3 y responsable del país 3.
+  let scopeFacts: ScopeFacts | undefined;
+  const SCOPE_SQL = expect.stringContaining('scope_cu');
+  const SCOPE_PARAMS = { scopeCountryId: 3, scopeUserId: 99 };
+
+  beforeEach(() => {
+    scopeFacts = { countryId: 3, responsibleId: 7, responsibleCountryId: 3 };
+    fakeResponsibleScope({
+      case: () => scopeFacts,
+      participant: () => scopeFacts,
+    });
+  });
+
+  afterEach(() => jest.restoreAllMocks());
 
   it('lists cases for the country across professionals and scopes user and global lists', async () => {
     const query = {
@@ -41,8 +61,15 @@ describe('CasesService edit access control and closing', () => {
     expect(query.where).toHaveBeenCalledWith(RESPONSIBLE_IS_USER, { userId: 7 });
     await service.findAll(1, 50, countryAdmin);
     await service.findAllNoPagination(countryAdmin);
-    expect(query.andWhere).toHaveBeenCalledTimes(4);
+    // by-country: país + regla de alcance; los otros tres listados: regla de alcance
+    expect(query.andWhere).toHaveBeenCalledTimes(5);
     expect(query.andWhere).toHaveBeenCalledWith('participant.countryId = :countryId', { countryId: 3 });
+    expect(query.andWhere.mock.calls.filter(([sql]) => String(sql).includes('scope_cu'))).toHaveLength(4);
+    expect(query.andWhere).toHaveBeenCalledWith(SCOPE_SQL, SCOPE_PARAMS);
+    const scopeSql = query.andWhere.mock.calls.map(([sql]) => String(sql)).find((sql) => sql.includes('scope_cu'))!;
+    expect(scopeSql).toContain('participant.countryId = :scopeCountryId');
+    expect(scopeSql).toContain('COALESCE(case.assignedToId, case.createdById)');
+    expect(scopeSql).toContain('scope_cu.country_id = :scopeCountryId');
     await expect(service.findCasesByCountry(1, countryAdmin)).rejects.toBeInstanceOf(ForbiddenException);
   });
 
@@ -52,9 +79,14 @@ describe('CasesService edit access control and closing', () => {
       { findOne: jest.fn().mockResolvedValue(entity) } as unknown as Repository<Case>,
       {} as Repository<Participant>, {} as DataSource, {} as CaseDocumentHistoryService,
     );
+    scopeFacts = { countryId: 1, responsibleId: 7, responsibleCountryId: 3 };
     await expect(service.findOne(41, countryAdmin)).rejects.toBeInstanceOf(ForbiddenException);
     entity.participant.countryId = 3;
+    scopeFacts = { countryId: 3, responsibleId: 7, responsibleCountryId: 3 };
     await expect(service.findOne(41, countryAdmin)).resolves.toBe(entity);
+    // Mismo país, pero el profesional a cargo del caso es de otro país
+    scopeFacts = { countryId: 3, responsibleId: 7, responsibleCountryId: 1 };
+    await expect(service.findOne(41, countryAdmin)).rejects.toBeInstanceOf(ForbiddenException);
   });
 
   it('checks the participant country before listing their cases', async () => {
@@ -229,6 +261,12 @@ describe('CasesService edit access control and closing', () => {
         participantId: 15,
         participant: { countryId: caseCountryId },
       });
+      // El caso y su profesional a cargo (7) son del país del caso
+      scopeFacts = {
+        countryId: caseCountryId,
+        responsibleId: 7,
+        responsibleCountryId: caseCountryId,
+      };
       const toUser = { id: 50, countryId: 1, role: { name: roleName } };
       const save = jest.fn((value: unknown) => Promise.resolve(value));
       const update = jest.fn();

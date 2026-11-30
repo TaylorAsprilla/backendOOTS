@@ -9,6 +9,10 @@ import { CaseDocumentHistoryService } from '../cases/case-document-history.servi
 import { CaseDiscussionsService } from './case-discussions.service';
 import { CaseDiscussionsPdfService } from './case-discussions-pdf.service';
 import { CaseDiscussion } from './entities/case-discussion.entity';
+import {
+  fakeResponsibleScope,
+  ScopeFacts,
+} from '../common/utils/responsible-scope-fake-spec';
 import { CaseDiscussionFamilyMember } from './entities/case-discussion-family-member.entity';
 
 describe('Case discussions country access', () => {
@@ -18,7 +22,17 @@ describe('Case discussions country access', () => {
     role: { name: Role.ADMIN_COUNTRY },
   });
 
-  const makeService = (countryId?: number) => {
+  // Alcance del caso 41: país del participante y país del profesional a cargo
+  let scopeFacts: ScopeFacts | undefined;
+
+  beforeEach(() => {
+    fakeResponsibleScope({ case: () => scopeFacts });
+  });
+
+  afterEach(() => jest.restoreAllMocks());
+
+  const makeService = (countryId?: number, responsibleCountryId = 3) => {
+    scopeFacts = { countryId, responsibleId: 7, responsibleCountryId };
     const entity = Object.assign(new Case(), {
       id: 41,
       participant: { id: 12, countryId },
@@ -56,10 +70,15 @@ describe('Case discussions country access', () => {
     );
   };
 
-  it.each([1, undefined])(
-    'denies foreign or unassigned discussions (%s) on every operation',
-    async (countryId) => {
-      const service = makeService(countryId);
+  it.each([
+    [1, 3],
+    [undefined, 3],
+    // Caso de su país cuyo profesional a cargo es de otro país
+    [3, 1],
+  ])(
+    'denies discussions out of scope (participant country %s, responsible country %s) on every operation',
+    async (countryId, responsibleCountryId) => {
+      const service = makeService(countryId, responsibleCountryId);
       await expect(service.findAll(41, {}, actor)).rejects.toBeInstanceOf(
         ForbiddenException,
       );

@@ -8,11 +8,28 @@ import { UpdateParticipantDto } from './dto/update-participant.dto';
 import { CreateParticipantDto } from './dto/create-participant.dto';
 import { ParticipantsService } from './participants.service';
 import {
+  fakeResponsibleScope,
+  ScopeFacts,
+} from '../common/utils/responsible-scope-fake-spec';
+import {
   ParticipantAuditAction,
   ParticipantAuditLog,
 } from '../audit/entities/participant-audit-log.entity';
 
 describe('ParticipantsService access control and auditing', () => {
+  // Datos con los que se evalúa el alcance por país de cada participante:
+  // por defecto, del país 3 y a cargo de un profesional del país 3.
+  let scopeFacts: ScopeFacts | undefined;
+  const SCOPE_SQL = expect.stringContaining('scope_pu');
+  const SCOPE_PARAMS = { scopeCountryId: 3, scopeUserId: 99 };
+
+  beforeEach(() => {
+    scopeFacts = { countryId: 3, responsibleId: 7, responsibleCountryId: 3 };
+    fakeResponsibleScope({ participant: () => scopeFacts });
+  });
+
+  afterEach(() => jest.restoreAllMocks());
+
   it.each([
     ['user', [{ assignedToId: 7 }, { assignedToId: IsNull(), registeredById: 7 }]],
     ['country', { countryId: 7 }],
@@ -51,7 +68,7 @@ describe('ParticipantsService access control and auditing', () => {
       createQueryBuilder: jest.fn().mockReturnValue(query),
     } as unknown as Repository<Participant>;
     const result = await new ParticipantsService(repository).findAllNoPagination();
-    expect(query.setFindOptions).toHaveBeenCalledWith({ where: {}, order: { createdAt: 'DESC' } });
+    expect(query.setFindOptions).toHaveBeenCalledWith({ order: { createdAt: 'DESC' } });
     expect(query.loadRelationCountAndMap).toHaveBeenCalledWith('participant.casesCount', 'participant.cases');
     expect(result).toEqual({ data: participants, total: 1 });
   });
@@ -195,18 +212,28 @@ describe('ParticipantsService access control and auditing', () => {
     const service = new ParticipantsService(repository);
     const actor = makeUser(99, Role.ADMIN_COUNTRY, 3);
 
+    // Cada listado aplica la regla completa: participante del país del usuario
+    // y profesional a cargo del mismo país.
     await service.findAll({}, actor);
-    expect(query.andWhere).toHaveBeenCalledWith('participant.countryId = :countryId', { countryId: 3 });
+    expect(query.andWhere).toHaveBeenCalledTimes(1);
+    expect(query.andWhere).toHaveBeenLastCalledWith(SCOPE_SQL, SCOPE_PARAMS);
     await service.findAllNoPagination(actor);
-    expect(query.setFindOptions).toHaveBeenCalledWith(expect.objectContaining({ where: { countryId: 3 } }));
+    expect(query.andWhere).toHaveBeenCalledTimes(2);
     await service.findByUser(7, actor);
     expect(query.setFindOptions).toHaveBeenCalledWith(expect.objectContaining({
       where: [
-        { assignedToId: 7, countryId: 3 },
-        { assignedToId: IsNull(), registeredById: 7, countryId: 3 },
+        { assignedToId: 7 },
+        { assignedToId: IsNull(), registeredById: 7 },
       ],
     }));
+    expect(query.andWhere).toHaveBeenCalledTimes(3);
     await service.findByCountry(3, actor);
+    expect(query.andWhere).toHaveBeenCalledTimes(4);
+    expect(query.andWhere).toHaveBeenLastCalledWith(SCOPE_SQL, SCOPE_PARAMS);
+    const scopeSql = query.andWhere.mock.calls[0][0] as string;
+    expect(scopeSql).toContain('participant.countryId = :scopeCountryId');
+    expect(scopeSql).toContain('COALESCE(participant.assignedToId, participant.registeredById)');
+    expect(scopeSql).toContain('scope_pu.country_id = :scopeCountryId');
     await expect(service.findByCountry(1, actor)).rejects.toBeInstanceOf(ForbiddenException);
     await service.checkDocumentExists('12345', actor);
     expect(findOne).toHaveBeenLastCalledWith(expect.objectContaining({
@@ -222,6 +249,7 @@ describe('ParticipantsService access control and auditing', () => {
     for (const countryId of [1, undefined]) {
       const { service, findOne, softDelete } = makeService();
       const foreign = Object.assign(new Participant(), { id: 12, countryId });
+      scopeFacts = { countryId, responsibleId: 7, responsibleCountryId: 3 };
       findOne.mockResolvedValue(foreign);
       const actor = makeUser(99, Role.ADMIN_COUNTRY, 3);
       await expect(service.remove(12, actor)).rejects.toBeInstanceOf(ForbiddenException);
@@ -234,6 +262,55 @@ describe('ParticipantsService access control and auditing', () => {
     }
   });
 
+  it.each([
+    ['de otro país', 1],
+    ['sin país asignado', undefined],
+  ])(
+    'oculta un participante de su país cuyo profesional a cargo es %s',
+    async (_label, responsibleCountryId) => {
+      const { service, findOne, softDelete } = makeService();
+      const local = Object.assign(new Participant(), { id: 12, countryId: 3 });
+      scopeFacts = { countryId: 3, responsibleId: 7, responsibleCountryId };
+      findOne.mockResolvedValue(local);
+      const repository = { findOne: jest.fn().mockResolvedValue(local) } as unknown as Repository<Participant>;
+      for (const role of [Role.ADMIN_COUNTRY, Role.SUPERVISOR, Role.COORDINADOR]) {
+        const actor = makeUser(99, role, 3);
+        await expect(new ParticipantsService(repository).findOne(12, actor))
+          .rejects.toBeInstanceOf(ForbiddenException);
+        await expect(service.remove(12, actor)).rejects.toBeInstanceOf(ForbiddenException);
+      }
+      expect(softDelete).not.toHaveBeenCalled();
+      // ADMIN lo sigue viendo
+      await expect(new ParticipantsService(repository).findOne(12, makeUser(99, Role.ADMIN)))
+        .resolves.toBe(local);
+    },
+  );
+
+  it('muestra lo que el propio usuario tiene a cargo aunque el participante sea de otro país', async () => {
+    const abroad = Object.assign(new Participant(), { id: 12, countryId: 1 });
+    scopeFacts = { countryId: 1, responsibleId: 99, responsibleCountryId: 3 };
+    const repository = { findOne: jest.fn().mockResolvedValue(abroad) } as unknown as Repository<Participant>;
+    await expect(new ParticipantsService(repository).findOne(12, makeUser(99, Role.SUPERVISOR, 3)))
+      .resolves.toBe(abroad);
+  });
+
+  it('avisa de un duplicado sin identificar a un participante fuera del alcance', async () => {
+    const actor = makeUser(99, Role.ADMIN_COUNTRY, 3);
+    const found = { id: 12, firstName: 'Ana', firstLastName: 'Perez', email: 'ana@example.test' };
+    const repository = { findOne: jest.fn().mockResolvedValue(found) } as unknown as Repository<Participant>;
+    const service = new ParticipantsService(repository);
+    scopeFacts = { countryId: 3, responsibleId: 7, responsibleCountryId: 1 };
+    await expect(service.checkDocumentExists('12345', actor)).resolves.toEqual({ exists: true });
+    await expect(service.checkEmailExists('ana@example.test', actor)).resolves.toEqual({ exists: true });
+    scopeFacts = { countryId: 3, responsibleId: 7, responsibleCountryId: 3 };
+    await expect(service.checkDocumentExists('12345', actor)).resolves.toMatchObject({
+      exists: true, participant: { id: 12 },
+    });
+    await expect(service.checkEmailExists('ana@example.test', actor)).resolves.toEqual({
+      exists: true, participantId: 12,
+    });
+  });
+
   it('scopes the demographic total and all breakdowns to the same country', async () => {
     const query = {
       where: jest.fn().mockReturnThis(), andWhere: jest.fn().mockReturnThis(),
@@ -241,15 +318,16 @@ describe('ParticipantsService access control and auditing', () => {
       addSelect: jest.fn().mockReturnThis(), groupBy: jest.fn().mockReturnThis(),
       orderBy: jest.fn().mockReturnThis(), limit: jest.fn().mockReturnThis(),
       getRawMany: jest.fn().mockResolvedValue([]),
+      getCount: jest.fn().mockResolvedValue(0),
     };
-    const count = jest.fn().mockResolvedValue(0);
     const service = new ParticipantsService({
-      count, createQueryBuilder: jest.fn().mockReturnValue(query),
+      createQueryBuilder: jest.fn().mockReturnValue(query),
     } as unknown as Repository<Participant>);
     const result = await service.getDemographicStats(makeUser(99, Role.ADMIN_COUNTRY, 3));
-    expect(count).toHaveBeenCalledWith({ where: { countryId: 3 } });
-    expect(query.andWhere).toHaveBeenCalledTimes(4);
-    expect(query.andWhere).toHaveBeenCalledWith('p.countryId = :countryId', { countryId: 3 });
+    // El total y los cuatro desgloses usan la misma regla de alcance
+    expect(query.getCount).toHaveBeenCalledTimes(1);
+    expect(query.andWhere).toHaveBeenCalledTimes(5);
+    expect(query.andWhere).toHaveBeenCalledWith(SCOPE_SQL, SCOPE_PARAMS);
     expect(result.totalParticipants).toBe(0);
   });
 

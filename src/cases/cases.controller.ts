@@ -455,6 +455,7 @@ export class CasesController {
     @Query('professionalId') professionalIdRaw?: string,
     @Query('participantId') participantIdRaw?: string,
     @Query('search') search?: string,
+    @CurrentUser() currentUser?: User,
   ) {
     const professionalId = professionalIdRaw
       ? parseInt(professionalIdRaw, 10)
@@ -463,16 +464,19 @@ export class CasesController {
       ? parseInt(participantIdRaw, 10)
       : undefined;
 
-    return await this.casesService.findAllForSupervision({
-      page,
-      limit,
-      status,
-      professionalId: Number.isFinite(professionalId)
-        ? professionalId
-        : undefined,
-      participantId: Number.isFinite(participantId) ? participantId : undefined,
-      search,
-    });
+    return await this.casesService.findAllForSupervision(
+      {
+        page,
+        limit,
+        status,
+        professionalId: Number.isFinite(professionalId)
+          ? professionalId
+          : undefined,
+        participantId: Number.isFinite(participantId) ? participantId : undefined,
+        search,
+      },
+      currentUser,
+    );
   }
 
   @Get('all')

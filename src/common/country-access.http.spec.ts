@@ -22,11 +22,19 @@ import { UsersController } from '../users/users.controller';
 import { UsersService } from '../users/users.service';
 import { User } from '../users/entities/user.entity';
 import { MailService } from '../mail/mail.service';
+import {
+  fakeResponsibleScope,
+  isCaseScopeSql,
+  isParticipantScopeSql,
+  matchesScopeSql,
+  ScopeSqlParams,
+} from './utils/responsible-scope-fake-spec';
 
 type Row = {
   id: number;
   countryId?: number;
   registeredById?: number;
+  assignedToId?: number;
   createdById?: number;
   participant?: { countryId?: number };
 };
@@ -39,16 +47,30 @@ describe('ADMIN_COUNTRY HTTP country isolation', () => {
     { id: 12, countryId: 3, registeredById: 7, firstName: 'US A' },
     { id: 13, countryId: 3, registeredById: 8, firstName: 'US B' },
   ];
+  // Del país US pero a cargo de un profesional de otro país (o sin país):
+  // fuera del alcance de los roles de país.
+  const usForeignResponsible = { id: 16, countryId: 3, registeredById: 9 };
+  const usTransferredAbroad = {
+    id: 17,
+    countryId: 3,
+    registeredById: 7,
+    assignedToId: 10,
+  };
   const participants = [
     ...usParticipants,
     { id: 14, countryId: 1 },
     { id: 15 },
+    usForeignResponsible,
+    usTransferredAbroad,
   ];
   const cases = [
     { id: 41, createdById: 7, participant: usParticipants[0] },
     { id: 42, createdById: 8, participant: usParticipants[1] },
     { id: 43, createdById: 7, participant: { id: 14, countryId: 1 } },
     { id: 44, participant: { id: 15 } },
+    // Participante de US, caso a cargo de un profesional de otro país
+    { id: 45, createdById: 9, participant: usParticipants[0] },
+    { id: 46, createdById: 7, assignedToId: 9, participant: usParticipants[1] },
   ];
   const users = [
     { id: 7, countryId: 3 },
@@ -56,6 +78,31 @@ describe('ADMIN_COUNTRY HTTP country isolation', () => {
     { id: 9, countryId: 1 },
     { id: 10 },
   ];
+
+  const countryOf = (userId?: number) =>
+    users.find((user) => user.id === userId)?.countryId;
+  const participantFacts = (row?: Row) =>
+    row && {
+      countryId: row.countryId,
+      responsibleId: row.assignedToId ?? row.registeredById,
+      responsibleCountryId: countryOf(row.assignedToId ?? row.registeredById),
+    };
+  const caseFacts = (row?: Row) =>
+    row && {
+      countryId: row.participant?.countryId,
+      responsibleId: row.assignedToId ?? row.createdById,
+      responsibleCountryId: countryOf(row.assignedToId ?? row.createdById),
+    };
+
+  beforeAll(() => {
+    // Las comprobaciones por registro evalúan la misma regla sobre estos datos
+    fakeResponsibleScope({
+      participant: (id) => participantFacts(participants.find((p) => p.id === id)),
+      case: (id) => caseFacts(cases.find((c) => c.id === id)),
+    });
+  });
+
+  afterAll(() => jest.restoreAllMocks());
 
   // A small in-memory repository evaluates the actual service's country predicates.
   const repository = <T extends Row>(rows: T[]) => {
@@ -100,8 +147,21 @@ describe('ADMIN_COUNTRY HTTP country isolation', () => {
         let filtered = [...rows];
         const predicate = (
           sql: string,
-          params: { countryId?: number; userId?: number },
+          params: { countryId?: number; userId?: number } & ScopeSqlParams,
         ) => {
+          // Regla de alcance: país del participante Y del profesional a cargo
+          if (isParticipantScopeSql(sql)) {
+            filtered = filtered.filter((row) =>
+              matchesScopeSql(params, participantFacts(row)!),
+            );
+            return;
+          }
+          if (isCaseScopeSql(sql)) {
+            filtered = filtered.filter((row) =>
+              matchesScopeSql(params, caseFacts(row)!),
+            );
+            return;
+          }
           if (sql.includes('countryId =')) {
             filtered = filtered.filter(
               (row) =>
@@ -128,13 +188,19 @@ describe('ADMIN_COUNTRY HTTP country isolation', () => {
             },
           ),
           where: jest.fn(
-            (sql: string, params: { countryId?: number; userId?: number }) => {
+            (
+              sql: string,
+              params: { countryId?: number; userId?: number } & ScopeSqlParams,
+            ) => {
               predicate(sql, params);
               return query;
             },
           ),
           andWhere: jest.fn(
-            (sql: string, params: { countryId?: number; userId?: number }) => {
+            (
+              sql: string,
+              params: { countryId?: number; userId?: number } & ScopeSqlParams,
+            ) => {
               predicate(sql, params);
               return query;
             },
@@ -269,6 +335,11 @@ describe('ADMIN_COUNTRY HTTP country isolation', () => {
   it.each([
     '/participants/14',
     '/participants/15',
+    // Mismo país, pero el profesional a cargo es de otro país o no tiene país
+    '/participants/16',
+    '/participants/17',
+    '/cases/45',
+    '/cases/46',
     '/cases/43',
     '/cases/44',
     '/users/9',
@@ -306,7 +377,8 @@ describe('ADMIN_COUNTRY HTTP country isolation', () => {
       .get('/participants/all')
       .set('Authorization', 'admin')
       .expect(200);
-    expect(response.body.data).toHaveLength(4);
+    // ADMIN ve todo, incluidos los que quedan fuera del alcance de los roles de país
+    expect(response.body.data).toHaveLength(participants.length);
     await request(app.getHttpServer()).get('/participants').expect(401);
   });
 
