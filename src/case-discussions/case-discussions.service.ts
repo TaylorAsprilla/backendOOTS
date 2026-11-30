@@ -3,8 +3,14 @@ import {
   ForbiddenException,
   Injectable,
   NotFoundException,
+  Optional,
 } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
+import { NotificationsService } from '../notifications/notifications.service';
+import {
+  NotificationEntityType,
+  NotificationType,
+} from '../notifications/notification.enums';
 import { DataSource, Repository } from 'typeorm';
 import { Case } from '../participants/entities/case.entity';
 import { Participant } from '../participants/entities/participant.entity';
@@ -50,6 +56,7 @@ export class CaseDiscussionsService {
     private readonly caseDiscussionsPdfService: CaseDiscussionsPdfService,
     private readonly dataSource: DataSource,
     private readonly documentHistory: CaseDocumentHistoryService,
+    @Optional() private readonly notifications?: NotificationsService,
   ) {}
 
   async create(
@@ -107,6 +114,21 @@ export class CaseDiscussionsService {
       });
 
       return await manager.save(CaseDiscussion, entity);
+    });
+
+    // Avisa a la otra parte (trabajador social o supervisor) de la nueva discusión
+    await this.notifications?.notify({
+      recipientIds: [saved.supervisorId, saved.socialWorkerId],
+      actorId: currentUser.id,
+      type: NotificationType.DISCUSSION,
+      title: 'Nueva discusión de caso',
+      message: `Se registró una discusión de caso${
+        caseEntity.caseNumber ? ` (${caseEntity.caseNumber})` : ''
+      } en la que participas.`,
+      entityType: NotificationEntityType.CASE_DISCUSSION,
+      entityId: Number(saved.id),
+      actionUrl: `/cases/${caseId}/discussions`,
+      eventKey: `discussion:${saved.id}:created`,
     });
 
     return await this.findOne(caseId, Number(saved.id), currentUser);

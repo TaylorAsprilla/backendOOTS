@@ -226,6 +226,7 @@ describe('CasesService edit access control and closing', () => {
         createdById: 7,
         assignedToId: 7,
         status: CaseStatus.OPEN,
+        participantId: 15,
         participant: { countryId: caseCountryId },
       });
       const toUser = { id: 50, countryId: 1, role: { name: roleName } };
@@ -381,6 +382,15 @@ describe('CasesService edit access control and closing', () => {
       );
       await service.approveTransfer(4, 9, supervisor, 'Ok');
       expect(update).toHaveBeenCalledWith(Case, 4, { assignedToId: 50 });
+      // El participante pasa al nuevo profesional sin borrar a quien lo registró
+      expect(update).toHaveBeenCalledWith(Participant, 15, {
+        assignedToId: 50,
+      });
+      expect(update).not.toHaveBeenCalledWith(
+        Participant,
+        15,
+        expect.objectContaining({ registeredById: expect.anything() }),
+      );
       expect(save).toHaveBeenCalledWith(
         expect.objectContaining({
           status: TransferStatus.APPROVED,

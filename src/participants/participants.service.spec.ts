@@ -1,3 +1,4 @@
+import { IsNull } from 'typeorm';
 import { ForbiddenException, NotFoundException } from '@nestjs/common';
 import { EntityManager, Repository } from 'typeorm';
 import { Role } from '../common/enums/role.enum';
@@ -13,7 +14,7 @@ import {
 
 describe('ParticipantsService access control and auditing', () => {
   it.each([
-    ['user', { registeredById: 7 }],
+    ['user', [{ assignedToId: 7 }, { assignedToId: IsNull(), registeredById: 7 }]],
     ['country', { countryId: 7 }],
   ])('keeps the %s scope while returning table counts and safe relation summaries', async (scope, where) => {
     const rows = [{
@@ -200,7 +201,10 @@ describe('ParticipantsService access control and auditing', () => {
     expect(query.setFindOptions).toHaveBeenCalledWith(expect.objectContaining({ where: { countryId: 3 } }));
     await service.findByUser(7, actor);
     expect(query.setFindOptions).toHaveBeenCalledWith(expect.objectContaining({
-      where: { registeredById: 7, countryId: 3 },
+      where: [
+        { assignedToId: 7, countryId: 3 },
+        { assignedToId: IsNull(), registeredById: 7, countryId: 3 },
+      ],
     }));
     await service.findByCountry(3, actor);
     await expect(service.findByCountry(1, actor)).rejects.toBeInstanceOf(ForbiddenException);

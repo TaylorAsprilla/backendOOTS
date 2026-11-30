@@ -1,3 +1,4 @@
+import { FindOperator } from 'typeorm';
 import {
   ExecutionContext,
   INestApplication,
@@ -58,10 +59,23 @@ describe('ADMIN_COUNTRY HTTP country isolation', () => {
 
   // A small in-memory repository evaluates the actual service's country predicates.
   const repository = <T extends Row>(rows: T[]) => {
-    const matches = (row: T, where: Record<string, unknown>) =>
-      Object.entries(where).every(
-        ([key, value]) => Reflect.get(row, key) === value,
-      );
+    const matchesOne = (row: T, where: Record<string, unknown>) =>
+      Object.entries(where).every(([key, value]) => {
+        const actual = Reflect.get(row, key) as unknown;
+        // IsNull() de TypeORM
+        if (value instanceof FindOperator && value.type === 'isNull') {
+          return actual === null || actual === undefined;
+        }
+        return actual === value;
+      });
+    // `where` puede ser una lista de alternativas (OR)
+    const matches = (
+      row: T,
+      where: Record<string, unknown> | Record<string, unknown>[],
+    ) =>
+      Array.isArray(where)
+        ? where.some((w) => matchesOne(row, w))
+        : matchesOne(row, where);
     return {
       update: jest.fn(),
       findOne: jest.fn(({ where }: { where: Record<string, unknown> }) =>
@@ -104,7 +118,11 @@ describe('ADMIN_COUNTRY HTTP country isolation', () => {
         };
         const query = {
           setFindOptions: jest.fn(
-            ({ where = {} }: { where?: Record<string, unknown> }) => {
+            ({
+              where = {},
+            }: {
+              where?: Record<string, unknown> | Record<string, unknown>[];
+            }) => {
               filtered = filtered.filter((row) => matches(row, where));
               return query;
             },

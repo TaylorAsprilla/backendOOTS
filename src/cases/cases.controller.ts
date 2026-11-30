@@ -1239,6 +1239,49 @@ export class CasesController {
     return await this.casesService.getTransferHistory(id, currentUser);
   }
 
+  @Get(':id/professional-history')
+  @SetMetadata(SKIP_ROLE_COUNTRY_GUARD, true)
+  @UseGuards(RolesGuard)
+  @Roles(Role.SUPERVISOR, Role.COORDINADOR, Role.ADMIN, Role.ADMIN_COUNTRY)
+  @ApiBearerAuth('access-token')
+  @ApiOperation({
+    summary: 'Seguimiento del caso por profesional',
+    description:
+      'Profesionales por los que ha pasado el caso (en orden), el trabajo registrado en cada tramo y el informe de entrega de cada transferencia. Solo lectura.',
+  })
+  @ApiParam({ name: 'id', description: 'ID del caso', type: Number })
+  async getProfessionalHistory(
+    @Param('id', ParseIntPipe) id: number,
+    @CurrentUser() currentUser: User,
+  ) {
+    return await this.casesService.getProfessionalHistory(id, currentUser);
+  }
+
+  @Get('participants/:participantId/professional-history')
+  @SetMetadata(SKIP_ROLE_COUNTRY_GUARD, true)
+  @UseGuards(RolesGuard)
+  @Roles(Role.SUPERVISOR, Role.COORDINADOR, Role.ADMIN, Role.ADMIN_COUNTRY)
+  @ApiBearerAuth('access-token')
+  @ApiOperation({
+    summary: 'Seguimiento por profesional de todos los casos de un participante',
+    description:
+      'Incluye el profesional que lo registró (original) y el responsable actual.',
+  })
+  @ApiParam({
+    name: 'participantId',
+    description: 'ID del participante',
+    type: Number,
+  })
+  async getParticipantProfessionalHistory(
+    @Param('participantId', ParseIntPipe) participantId: number,
+    @CurrentUser() currentUser: User,
+  ) {
+    return await this.casesService.getParticipantProfessionalHistory(
+      participantId,
+      currentUser,
+    );
+  }
+
   @Get('by-user/:userId')
   @UseGuards(JwtAuthGuard)
   @SetMetadata(SKIP_ROLE_COUNTRY_GUARD, true)

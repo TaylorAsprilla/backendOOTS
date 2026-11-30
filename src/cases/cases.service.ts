@@ -1,4 +1,5 @@
 import {
+  Optional,
   Injectable,
   NotFoundException,
   BadRequestException,
@@ -7,6 +8,11 @@ import {
   ConflictException,
 } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
+import { NotificationsService } from '../notifications/notifications.service';
+import {
+  NotificationEntityType,
+  NotificationType,
+} from '../notifications/notification.enums';
 import { Repository, DataSource, EntityManager, In } from 'typeorm';
 import { Case } from '../participants/entities/case.entity';
 import { Participant } from '../participants/entities/participant.entity';
@@ -58,6 +64,7 @@ export class CasesService {
     private readonly participantRepository: Repository<Participant>,
     private readonly dataSource: DataSource,
     private readonly documentHistory: CaseDocumentHistoryService,
+    @Optional() private readonly notifications?: NotificationsService,
   ) {}
 
   /**
@@ -515,7 +522,7 @@ export class CasesService {
     return caseEntity;
   }
 
-  async updateCase(
+  private async updateCaseInternal(
     caseId: number,
     updateCaseDto: UpdateCaseDto,
     currentUserId: number,
@@ -689,7 +696,250 @@ export class CasesService {
     });
   }
 
+  // ───────────────────────────────────────────────────────────────────────────
+  // Notificaciones: se generan después de confirmar la operación y nunca la
+  // hacen fallar (NotificationsService no lanza errores). No incluyen datos
+  // personales: solo el número del caso.
+  // ───────────────────────────────────────────────────────────────────────────
+
+  private caseLabel(c: Pick<Case, 'id' | 'caseNumber' | 'caseType'>): string {
+    const number = c.caseNumber ?? `#${c.id}`;
+    return c.caseType === CaseType.BRIEF_CONSULTATION
+      ? `la consulta breve ${number}`
+      : `el caso ${number}`;
+  }
+
+  private caseUrl(caseId: number): string {
+    return `/cases/detail/${caseId}`;
+  }
+
+  private async loadForNotice(caseId: number): Promise<Case | null> {
+    try {
+      return await this.caseRepository.findOne({
+        where: { id: caseId },
+        relations: ['participant'],
+      });
+    } catch {
+      return null;
+    }
+  }
+
   async transferCase(
+    caseId: number,
+    transferCaseDto: TransferCaseDto,
+    transferredById: number,
+    currentUser?: User,
+  ): Promise<CaseTransfer> {
+    const transfer = await this.transferCaseInternal(
+      caseId,
+      transferCaseDto,
+      transferredById,
+      currentUser,
+    );
+    const c = this.notifications ? await this.loadForNotice(caseId) : null;
+    if (c && this.notifications) {
+      // Quien tiene el caso debe elaborar el informe
+      await this.notifications.notify({
+        recipientIds: [transfer.fromUserId],
+        actorId: transferredById,
+        type: NotificationType.TRANSFER,
+        title: 'Informe de transferencia pendiente',
+        message: `Se solicitó transferir ${this.caseLabel(c)}. Elabora el informe de transferencia.`,
+        entityType: NotificationEntityType.TRANSFER,
+        entityId: transfer.id,
+        actionUrl: '/cases/transfer-reports',
+        eventKey: `transfer:${transfer.id}:requested`,
+      });
+    }
+    return transfer;
+  }
+
+  async submitTransferReport(
+    caseId: number,
+    transferId: number,
+    dto: SubmitTransferReportDto,
+    author: User,
+  ): Promise<CaseTransfer> {
+    const transfer = await this.submitTransferReportInternal(
+      caseId,
+      transferId,
+      dto,
+      author,
+    );
+    const c = this.notifications ? await this.loadForNotice(caseId) : null;
+    if (c && this.notifications) {
+      const approvers = await this.notifications.findApproverIds(
+        c.participant?.countryId,
+      );
+      await this.notifications.notify({
+        recipientIds: approvers,
+        actorId: author.id,
+        type: NotificationType.TRANSFER,
+        title: 'Transferencia pendiente de aprobación',
+        message: `El informe de transferencia de ${this.caseLabel(c)} está listo para su revisión.`,
+        entityType: NotificationEntityType.TRANSFER,
+        entityId: transfer.id,
+        actionUrl: '/cases/transfer-approvals',
+        eventKey: `transfer:${transfer.id}:report`,
+      });
+    }
+    return transfer;
+  }
+
+  async approveTransfer(
+    caseId: number,
+    transferId: number,
+    reviewer: User,
+    reviewNote?: string,
+  ): Promise<CaseTransfer> {
+    const transfer = await this.approveTransferInternal(
+      caseId,
+      transferId,
+      reviewer,
+      reviewNote,
+    );
+    const c = this.notifications ? await this.loadForNotice(caseId) : null;
+    if (c && this.notifications) {
+      await this.notifications.notify({
+        recipientIds: [transfer.toUserId],
+        actorId: reviewer.id,
+        type: NotificationType.CASE,
+        title: 'Se te asignó un caso',
+        message: `Ahora eres responsable de ${this.caseLabel(c)} y de su participante.`,
+        entityType: NotificationEntityType.CASE,
+        entityId: c.id,
+        actionUrl: this.caseUrl(c.id),
+        eventKey: `transfer:${transfer.id}:assigned`,
+      });
+      await this.notifications.notify({
+        recipientIds: [
+          transfer.fromUserId,
+          transfer.reportedById,
+          transfer.transferredById,
+        ],
+        actorId: reviewer.id,
+        type: NotificationType.TRANSFER,
+        title: 'Transferencia aprobada',
+        message: `Se aprobó la transferencia de ${this.caseLabel(c)}.`,
+        entityType: NotificationEntityType.TRANSFER,
+        entityId: transfer.id,
+        actionUrl: '/cases/list',
+        eventKey: `transfer:${transfer.id}:approved`,
+      });
+    }
+    return transfer;
+  }
+
+  async rejectTransfer(
+    caseId: number,
+    transferId: number,
+    reviewer: User,
+    reviewNote: string,
+  ): Promise<CaseTransfer> {
+    const transfer = await this.rejectTransferInternal(
+      caseId,
+      transferId,
+      reviewer,
+      reviewNote,
+    );
+    const c = this.notifications ? await this.loadForNotice(caseId) : null;
+    if (c && this.notifications) {
+      await this.notifications.notify({
+        recipientIds: [
+          transfer.fromUserId,
+          transfer.reportedById,
+          transfer.transferredById,
+        ],
+        actorId: reviewer.id,
+        type: NotificationType.TRANSFER,
+        title: 'Transferencia no aprobada',
+        message: `La transferencia de ${this.caseLabel(c)} no fue aprobada. El caso continúa con su responsable actual.`,
+        entityType: NotificationEntityType.TRANSFER,
+        entityId: transfer.id,
+        actionUrl: this.caseUrl(c.id),
+        eventKey: `transfer:${transfer.id}:rejected`,
+      });
+    }
+    return transfer;
+  }
+
+  async updateCase(
+    caseId: number,
+    updateCaseDto: UpdateCaseDto,
+    currentUserId: number,
+    currentUser?: User,
+  ): Promise<Case> {
+    const watchNotes =
+      !!this.notifications && !!updateCaseDto.progressNotes?.length;
+    const notesBefore = watchNotes ? await this.countProgressNotes(caseId) : 0;
+    const updated = await this.updateCaseInternal(
+      caseId,
+      updateCaseDto,
+      currentUserId,
+      currentUser,
+    );
+    if (watchNotes && this.notifications) {
+      const notesAfter = await this.countProgressNotes(caseId);
+      // Solo si realmente hay una nota nueva (no por cualquier edición del caso)
+      if (notesAfter > notesBefore) {
+        await this.notifications.notify({
+          recipientIds: [updated.assignedToId, updated.createdById],
+          actorId: currentUserId,
+          type: NotificationType.CASE,
+          title: 'Nueva nota de progreso',
+          message: `Se registró una nota de progreso en ${this.caseLabel(updated)}.`,
+          entityType: NotificationEntityType.CASE,
+          entityId: updated.id,
+          actionUrl: this.caseUrl(updated.id),
+          eventKey: `case:${updated.id}:notes:${notesAfter}`,
+        });
+      }
+    }
+    return updated;
+  }
+
+  private async countProgressNotes(caseId: number): Promise<number> {
+    try {
+      return await this.dataSource
+        .getRepository(ProgressNote)
+        .count({ where: { caseId } });
+    } catch {
+      return 0;
+    }
+  }
+
+  async updateStatus(
+    caseId: number,
+    updateCaseStatusDto: UpdateCaseStatusDto,
+    currentUserId: number,
+    currentUser?: User,
+  ): Promise<Case> {
+    const updated = await this.updateStatusInternal(
+      caseId,
+      updateCaseStatusDto,
+      currentUserId,
+      currentUser,
+    );
+    if (this.notifications) {
+      const closed = updated.status === CaseStatus.CLOSED;
+      await this.notifications.notify({
+        recipientIds: [updated.assignedToId, updated.createdById],
+        actorId: currentUserId,
+        type: NotificationType.CASE,
+        title: closed ? 'Caso cerrado' : 'Cambió el estado de un caso',
+        message: closed
+          ? `Se cerró ${this.caseLabel(updated)}.`
+          : `${this.caseLabel(updated)} pasó a "${updated.status}".`,
+        entityType: NotificationEntityType.CASE,
+        entityId: updated.id,
+        actionUrl: this.caseUrl(updated.id),
+        eventKey: `case:${updated.id}:status:${updated.status}`,
+      });
+    }
+    return updated;
+  }
+
+  private async transferCaseInternal(
     caseId: number,
     transferCaseDto: TransferCaseDto,
     transferredById: number,
@@ -760,7 +1010,7 @@ export class CasesService {
    * Paso 2: el profesional que tiene el caso actualmente elabora el informe
    * (el ADMIN global puede hacerlo en su nombre). Queda pendiente de aprobación.
    */
-  async submitTransferReport(
+  private async submitTransferReportInternal(
     caseId: number,
     transferId: number,
     dto: SubmitTransferReportDto,
@@ -805,7 +1055,7 @@ export class CasesService {
   }
 
   /** Aprueba el informe y recién entonces reasigna el caso. */
-  async approveTransfer(
+  private async approveTransferInternal(
     caseId: number,
     transferId: number,
     reviewer: User,
@@ -831,6 +1081,13 @@ export class CasesService {
       }
 
       await manager.update(Case, caseId, { assignedToId: transfer.toUserId });
+      // El participante también pasa al nuevo profesional. `registeredById`
+      // (quien lo registró) no se toca: el recorrido queda en case_transfers.
+      if (lockedCase.participantId) {
+        await manager.update(Participant, lockedCase.participantId, {
+          assignedToId: transfer.toUserId,
+        });
+      }
       return await this.markReviewed(
         manager,
         transfer,
@@ -842,7 +1099,7 @@ export class CasesService {
   }
 
   /** Rechaza el informe; el caso se queda con el profesional actual. */
-  async rejectTransfer(
+  private async rejectTransferInternal(
     caseId: number,
     transferId: number,
     reviewer: User,
@@ -944,6 +1201,217 @@ export class CasesService {
     });
   }
 
+  /**
+   * Seguimiento del caso por profesional: por quién ha pasado y qué trabajo
+   * registró cada uno. Solo lee; se reconstruye con las transferencias
+   * aprobadas y las fechas de creación del trabajo registrado, así que
+   * también cubre transferencias anteriores a este endpoint.
+   */
+  async getProfessionalHistory(caseId: number, currentUser?: User) {
+    const caseEntity = await this.findOne(caseId, currentUser);
+    const manager = this.dataSource.manager;
+
+    const transfers = await manager.find(CaseTransfer, {
+      where: { caseId },
+      order: { createdAt: 'ASC', id: 'ASC' },
+    });
+    const approved = transfers
+      .filter((t) => t.status === TransferStatus.APPROVED)
+      .sort(
+        (a, b) =>
+          (a.reviewedAt ?? a.createdAt).getTime() -
+          (b.reviewedAt ?? b.createdAt).getTime(),
+      );
+
+    const [notes, interventionPlans, followUpPlans] = await Promise.all([
+      manager.find(ProgressNote, {
+        where: { caseId },
+        order: { createdAt: 'ASC', id: 'ASC' },
+      }),
+      manager.find(InterventionPlan, {
+        where: { caseId },
+        order: { createdAt: 'ASC', id: 'ASC' },
+      }),
+      manager.find(FollowUpPlan, {
+        where: { caseId },
+        order: { createdAt: 'ASC', id: 'ASC' },
+      }),
+    ]);
+
+    const userIds = new Set<number>();
+    const add = (id?: number | null) => id && userIds.add(Number(id));
+    add(caseEntity.createdById);
+    add(caseEntity.assignedToId);
+    for (const t of transfers) {
+      add(t.fromUserId);
+      add(t.toUserId);
+      add(t.transferredById);
+      add(t.reportedById);
+      add(t.reviewedById);
+    }
+    const users = userIds.size
+      ? await manager.find(User, { where: { id: In([...userIds]) } })
+      : [];
+    const byId = new Map(users.map((u) => [u.id, u]));
+    const brief = (id?: number | null) => {
+      const u = id ? byId.get(Number(id)) : undefined;
+      return u
+        ? {
+            id: u.id,
+            firstName: u.firstName,
+            firstLastName: u.firstLastName,
+            email: u.email,
+            role: u.role?.name ?? null,
+          }
+        : id
+          ? { id: Number(id) }
+          : null;
+    };
+
+    // Tramos: [inicio, fin) por profesional
+    const first = approved[0];
+    let professionalId =
+      first?.fromUserId ?? caseEntity.assignedToId ?? caseEntity.createdById;
+    let start = new Date(caseEntity.createdAt);
+    const periods: {
+      professionalId?: number | null;
+      start: Date;
+      end: Date | null;
+      handover: CaseTransfer | null;
+    }[] = [];
+    for (const t of approved) {
+      const end = t.reviewedAt ?? t.createdAt;
+      periods.push({ professionalId, start, end, handover: t });
+      professionalId = t.toUserId;
+      start = end;
+    }
+    periods.push({ professionalId, start, end: null, handover: null });
+
+    const within = (date: Date, p: { start: Date; end: Date | null }) =>
+      date >= p.start && (p.end === null || date < p.end);
+
+    return {
+      caseId,
+      participantId: caseEntity.participantId,
+      createdBy: brief(caseEntity.createdById),
+      currentProfessional: brief(
+        caseEntity.assignedToId ?? caseEntity.createdById,
+      ),
+      professionals: periods.map((p, index) => ({
+        order: index + 1,
+        professional: brief(p.professionalId),
+        from: p.start,
+        to: p.end,
+        current: p.end === null,
+        work: {
+          progressNotes: notes
+            .filter((n) => within(n.createdAt, p))
+            .map((n) => ({
+              id: n.id,
+              createdAt: n.createdAt,
+              startDate: n.startDate,
+              attended: n.attended,
+              process: n.process,
+              summary: n.summary,
+              observations: n.observations,
+              agreements: n.agreements,
+            })),
+          interventionPlans: interventionPlans
+            .filter((i) => within(i.createdAt, p))
+            .map((i) => ({
+              id: i.id,
+              createdAt: i.createdAt,
+              goal: i.goal,
+              objectives: i.objectives,
+              activities: i.activities,
+            })),
+          followUpPlans: followUpPlans
+            .filter((f) => within(f.createdAt, p))
+            .map((f) => ({
+              id: f.id,
+              createdAt: f.createdAt,
+              processCompleted: f.processCompleted,
+              referred: f.referred,
+              referralDetails: f.referralDetails,
+              otherDetails: f.otherDetails,
+            })),
+        },
+        handoverReport: p.handover
+          ? {
+              transferId: p.handover.id,
+              toProfessional: brief(p.handover.toUserId),
+              reason: p.handover.reason,
+              workSummary: p.handover.workSummary,
+              assessment: p.handover.assessment,
+              achievements: p.handover.achievements,
+              recommendations: p.handover.recommendations,
+              requestedBy: brief(p.handover.transferredById),
+              reportedBy: brief(p.handover.reportedById),
+              reportedAt: p.handover.reportedAt,
+              approvedBy: brief(p.handover.reviewedById),
+              approvedAt: p.handover.reviewedAt,
+              reviewNote: p.handover.reviewNote,
+            }
+          : null,
+      })),
+      // Todas las solicitudes, incluidas las rechazadas o en curso
+      transfers: transfers.map((t) => ({
+        id: t.id,
+        status: t.status,
+        from: brief(t.fromUserId),
+        to: brief(t.toUserId),
+        reason: t.reason,
+        createdAt: t.createdAt,
+        reviewedAt: t.reviewedAt,
+        reviewNote: t.reviewNote,
+      })),
+    };
+  }
+
+  /** Seguimiento por profesional de todos los casos de un participante. */
+  async getParticipantProfessionalHistory(
+    participantId: number,
+    currentUser?: User,
+  ) {
+    const participant = await this.dataSource
+      .getRepository(Participant)
+      .findOne({ where: { id: participantId }, loadEagerRelations: false });
+    if (!participant) {
+      throw new NotFoundException(
+        `Participante con ID ${participantId} no encontrado`,
+      );
+    }
+    assertCountryAccess(currentUser, participant.countryId);
+    const cases = await this.dataSource
+      .getRepository(Case)
+      .find({ where: { participantId }, select: ['id'], order: { id: 'ASC' } });
+    const histories: Awaited<ReturnType<typeof this.getProfessionalHistory>>[] =
+      [];
+    for (const c of cases) {
+      histories.push(await this.getProfessionalHistory(c.id, currentUser));
+    }
+    const ids = [participant.registeredById, participant.assignedToId].filter(
+      (id): id is number => !!id,
+    );
+    const users = ids.length
+      ? await this.dataSource.getRepository(User).find({ where: { id: In(ids) } })
+      : [];
+    const name = (id?: number | null) => {
+      const u = users.find((x) => x.id === id);
+      return u
+        ? { id: u.id, firstName: u.firstName, firstLastName: u.firstLastName }
+        : null;
+    };
+    return {
+      participantId,
+      registeredBy: name(participant.registeredById),
+      currentProfessional: name(
+        participant.assignedToId ?? participant.registeredById,
+      ),
+      cases: histories,
+    };
+  }
+
   /** Transferencias cuyo informe debe elaborar el usuario (ADMIN: todas). */
   async getAwaitingReportTransfers(currentUser: User): Promise<CaseTransfer[]> {
     const query = this.dataSource
@@ -997,7 +1465,7 @@ export class CasesService {
     return { caseEntity, transfer };
   }
 
-  async updateStatus(
+  private async updateStatusInternal(
     caseId: number,
     updateCaseStatusDto: UpdateCaseStatusDto,
     currentUserId: number,

@@ -6,10 +6,16 @@ import {
   Injectable,
   Logger,
   NotFoundException,
+  Optional,
 } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { InjectRepository } from '@nestjs/typeorm';
 import { Repository } from 'typeorm';
+import { NotificationsService } from '../notifications/notifications.service';
+import {
+  NotificationEntityType,
+  NotificationType,
+} from '../notifications/notification.enums';
 import { Case } from '../participants/entities/case.entity';
 import { User } from '../users/entities/user.entity';
 import { CaseStatus, CaseType, Role } from '../common/enums';
@@ -47,6 +53,18 @@ const FOLDER_BY_CONTEXT: Record<AttachmentContext, string> = {
   [AttachmentContext.REFERRAL]: 'referrals',
 };
 
+/** Nombre legible por categoría, para el texto de la notificación. */
+const DOCUMENT_LABELS: Record<string, string> = {
+  RELEASE_OF_LIABILITY: 'el Relevo de Responsabilidad',
+  CONFIDENTIALITY: 'los Parámetros de Confidencialidad',
+  PARTICIPATION_CONSENT: 'un consentimiento de participación',
+  DATA_AUTHORIZATION: 'una autorización de datos',
+  REFERRAL_FORM: 'el formulario de un referido',
+  REFERRAL_RESPONSE: 'la respuesta de un referido',
+  SUPPORT_DOCUMENT: 'un documento de soporte',
+  OTHER: 'un documento',
+};
+
 @Injectable()
 export class CaseAttachmentsService {
   private readonly logger = new Logger(CaseAttachmentsService.name);
@@ -61,6 +79,7 @@ export class CaseAttachmentsService {
     private readonly storage: S3StorageService,
     private readonly config: ConfigService,
     private readonly scanner: VirusScannerService,
+    @Optional() private readonly notifications?: NotificationsService,
   ) {}
 
   get maxFileBytes(): number {
@@ -196,6 +215,7 @@ export class CaseAttachmentsService {
         }),
       );
       await this.logEvent(saved, user.id, AttachmentAction.UPLOAD);
+      await this.notifyUpload(caseEntity, saved, user.id);
       const full = await this.attachments.findOneOrFail({
         where: { id: saved.id },
       });
@@ -207,6 +227,35 @@ export class CaseAttachmentsService {
       });
       throw error;
     }
+  }
+
+  /**
+   * Avisa al responsable del caso cuando otra persona (administración) adjunta
+   * un documento. Quien sube su propio documento no recibe aviso.
+   */
+  private async notifyUpload(
+    caseEntity: Case,
+    attachment: CaseAttachment,
+    actorId: number,
+  ): Promise<void> {
+    if (!this.notifications) return;
+    const label = DOCUMENT_LABELS[attachment.category] ?? 'documento';
+    const number = caseEntity.caseNumber ?? `#${caseEntity.id}`;
+    const target =
+      caseEntity.caseType === CaseType.BRIEF_CONSULTATION
+        ? `la consulta breve ${number}`
+        : `el caso ${number}`;
+    await this.notifications.notify({
+      recipientIds: [caseEntity.assignedToId, caseEntity.createdById],
+      actorId,
+      type: NotificationType.DOCUMENT,
+      title: 'Nuevo documento en el expediente',
+      message: `Se adjuntó ${label} en ${target}.`,
+      entityType: NotificationEntityType.DOCUMENT,
+      entityId: attachment.id,
+      actionUrl: `/cases/detail/${caseEntity.id}`,
+      eventKey: `attachment:${attachment.id}:uploaded`,
+    });
   }
 
   async list(caseId: number, user: User, context?: AttachmentContext) {

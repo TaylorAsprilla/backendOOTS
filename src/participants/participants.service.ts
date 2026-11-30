@@ -5,7 +5,7 @@ import {
   ForbiddenException,
 } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
-import { EntityManager, Repository } from 'typeorm';
+import { EntityManager, IsNull, Repository } from 'typeorm';
 import { CreateParticipantDto } from './dto/create-participant.dto';
 import { UpdateParticipantDto } from './dto/update-participant.dto';
 import { SearchParticipantsDto } from './dto/search-participants.dto';
@@ -412,7 +412,8 @@ export class ParticipantsService {
 
     if (
       currentUser.role?.name === Role.TRABAJO_SOCIAL &&
-      Number(participant.registeredById) === Number(currentUser.id)
+      Number(participant.assignedToId ?? participant.registeredById) ===
+        Number(currentUser.id)
     ) {
       return;
     }
@@ -628,7 +629,15 @@ export class ParticipantsService {
     const participants = await this.participantRepository
       .createQueryBuilder('participant')
       .setFindOptions({
-        where: { registeredById: userId, ...countryScope(currentUser) },
+        // Responsable actual: el asignado por transferencia o, si no hay, quien lo registró
+        where: [
+          { assignedToId: userId, ...countryScope(currentUser) },
+          {
+            assignedToId: IsNull(),
+            registeredById: userId,
+            ...countryScope(currentUser),
+          },
+        ],
         order: { createdAt: 'DESC' },
         select: [
           'id',
