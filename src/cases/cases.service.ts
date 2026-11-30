@@ -13,7 +13,7 @@ import {
   NotificationEntityType,
   NotificationType,
 } from '../notifications/notification.enums';
-import { Repository, DataSource, EntityManager, In } from 'typeorm';
+import { Repository, DataSource, EntityManager, In, Not } from 'typeorm';
 import { Case } from '../participants/entities/case.entity';
 import { Participant } from '../participants/entities/participant.entity';
 import { PhysicalHealthHistory } from '../participants/entities/physical-health-history.entity';
@@ -51,6 +51,7 @@ import {
   assertCountryAccess,
   countryScope,
   getAdminCountryId,
+  getScopedCountryId,
 } from '../common/utils/country-access';
 
 @Injectable()
@@ -481,7 +482,7 @@ export class CasesService {
   }
 
   async findOne(caseId: number, currentUser?: User): Promise<Case> {
-    getAdminCountryId(currentUser);
+    getScopedCountryId(currentUser);
     const caseEntity = await this.caseRepository.findOne({
       where: { id: caseId },
       relations: [
@@ -528,7 +529,7 @@ export class CasesService {
     currentUserId: number,
     currentUser?: User,
   ): Promise<Case> {
-    if (getAdminCountryId(currentUser) !== undefined) {
+    if (getScopedCountryId(currentUser) !== undefined) {
       await this.findOne(caseId, currentUser);
     }
     return this.dataSource.transaction(async (manager) => {
@@ -1081,12 +1082,22 @@ export class CasesService {
       }
 
       await manager.update(Case, caseId, { assignedToId: transfer.toUserId });
-      // El participante también pasa al nuevo profesional. `registeredById`
-      // (quien lo registró) no se toca: el recorrido queda en case_transfers.
+      // El participante pasa al nuevo profesional solo si este era su único
+      // caso abierto; si tiene otros casos con otro profesional se queda donde
+      // está (su recorrido sigue en cada caso). `registeredById` no se toca.
       if (lockedCase.participantId) {
-        await manager.update(Participant, lockedCase.participantId, {
-          assignedToId: transfer.toUserId,
+        const otherOpenCases = await manager.count(Case, {
+          where: {
+            participantId: lockedCase.participantId,
+            id: Not(caseId),
+            status: Not(CaseStatus.CLOSED),
+          },
         });
+        if (otherOpenCases === 0) {
+          await manager.update(Participant, lockedCase.participantId, {
+            assignedToId: transfer.toUserId,
+          });
+        }
       }
       return await this.markReviewed(
         manager,
@@ -1433,7 +1444,7 @@ export class CasesService {
 
   /** Informes pendientes de aprobación (ADMIN_COUNTRY: solo casos de su país). */
   async getPendingTransfers(currentUser?: User): Promise<CaseTransfer[]> {
-    const countryId = getAdminCountryId(currentUser);
+    const countryId = getScopedCountryId(currentUser);
     const query = this.dataSource
       .getRepository(CaseTransfer)
       .createQueryBuilder('transfer')
@@ -1471,7 +1482,7 @@ export class CasesService {
     currentUserId: number,
     currentUser?: User,
   ): Promise<Case> {
-    if (getAdminCountryId(currentUser) !== undefined) {
+    if (getScopedCountryId(currentUser) !== undefined) {
       await this.findOne(caseId, currentUser);
     }
     return this.dataSource.transaction(async (manager) => {
@@ -1564,7 +1575,7 @@ export class CasesService {
     limit: number;
     totalPages: number;
   }> {
-    const countryId = getAdminCountryId(currentUser);
+    const countryId = getScopedCountryId(currentUser);
     const query = this.caseRepository
       .createQueryBuilder('case')
       .leftJoinAndSelect('case.participant', 'participant')
@@ -1584,7 +1595,7 @@ export class CasesService {
     data: Case[];
     total: number;
   }> {
-    const countryId = getAdminCountryId(currentUser);
+    const countryId = getScopedCountryId(currentUser);
     const query = this.caseRepository
       .createQueryBuilder('case')
       .leftJoinAndSelect('case.participant', 'participant')

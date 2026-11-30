@@ -273,6 +273,7 @@ describe('CasesService edit access control and closing', () => {
     });
     const supervisor = Object.assign(new User(), {
       id: 20,
+      countryId: 3,
       role: { name: Role.SUPERVISOR },
     });
 
@@ -396,6 +397,22 @@ describe('CasesService edit access control and closing', () => {
           status: TransferStatus.APPROVED,
           reviewedById: 20,
         }),
+      );
+    });
+
+    it('keeps the participant when it still has other open cases', async () => {
+      const { service, update } = makeTransfer(
+        3,
+        Role.PSICOLOGO,
+        pendingRow(),
+        1,
+      );
+      await service.approveTransfer(4, 9, supervisor, 'Ok');
+      expect(update).toHaveBeenCalledWith(Case, 4, { assignedToId: 50 });
+      expect(update).not.toHaveBeenCalledWith(
+        Participant,
+        expect.anything(),
+        expect.anything(),
       );
     });
 

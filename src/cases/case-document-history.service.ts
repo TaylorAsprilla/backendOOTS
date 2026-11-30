@@ -13,7 +13,7 @@ import { Participant } from '../participants/entities/participant.entity';
 import { User } from '../users/entities/user.entity';
 import { CaseDiscussion } from '../case-discussions/entities/case-discussion.entity';
 import { CaseDocumentHistory } from './entities/case-document-history.entity';
-import { countryScope, getAdminCountryId } from '../common/utils/country-access';
+import { countryScope, getScopedCountryId } from '../common/utils/country-access';
 
 export type CaseDocumentKind =
   | 'full'
@@ -369,7 +369,7 @@ export class CaseDocumentHistoryService {
         select: { caseId: true, countryId: true },
       });
       this.assertCanDownload(caseEntity, scope?.countryId, user);
-      if (getAdminCountryId(user) !== undefined) {
+      if (getScopedCountryId(user) !== undefined) {
         if (!caseEntity.participantId) {
           throw new ForbiddenException('El caso no tiene un participante autorizado');
         }

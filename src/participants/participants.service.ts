@@ -18,7 +18,7 @@ import { Role } from '../common/enums/role.enum';
 import {
   assertCountryAccess,
   countryScope,
-  getAdminCountryId,
+  getScopedCountryId,
 } from '../common/utils/country-access';
 import {
   ParticipantAuditAction,
@@ -176,7 +176,7 @@ export class ParticipantsService {
 
   async findAll(searchDto?: SearchParticipantsDto, currentUser?: User) {
     const query = this.participantRepository.createQueryBuilder('participant');
-    const countryId = getAdminCountryId(currentUser);
+    const countryId = getScopedCountryId(currentUser);
     if (countryId !== undefined) {
       query.andWhere('participant.countryId = :countryId', { countryId });
     }
@@ -228,7 +228,7 @@ export class ParticipantsService {
   }
 
   async findOne(id: number, currentUser?: User): Promise<Participant> {
-    getAdminCountryId(currentUser);
+    getScopedCountryId(currentUser);
     const participant = await this.participantRepository.findOne({
       where: { id },
       relations: [

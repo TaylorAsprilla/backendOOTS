@@ -35,6 +35,7 @@ import { CASE_ASSIGNABLE_ROLES, Role } from '../common/enums/role.enum';
 import {
   assertCountryAccess,
   getAdminCountryId,
+  getScopedCountryId,
 } from '../common/utils/country-access';
 import { SupervisionReview } from './supervision-review.entity';
 import {
@@ -112,7 +113,7 @@ export class SupervisionService {
       )
       .orderBy('c.createdAt', 'DESC')
       .take(20);
-    const countryId = getAdminCountryId(user);
+    const countryId = getScopedCountryId(user);
     if (countryId !== undefined) {
       query.andWhere('p.countryId = :countryId', { countryId });
     }
@@ -132,7 +133,7 @@ export class SupervisionService {
 
   /** Profesionales que pueden ser supervisados (de su país si es ADMIN_COUNTRY). */
   async listSupervisees(user: User): Promise<User[]> {
-    const countryId = getAdminCountryId(user);
+    const countryId = getScopedCountryId(user);
     const rows = await this.users.find({
       where: countryId === undefined ? {} : { countryId },
     });
