@@ -123,9 +123,10 @@ describe('Mi trabajo', () => {
       expect(day.pendingTransferReports).toBe(2);
       expect(allSql()).toMatch(/LIMIT 50/);
       expect(allSql()).toMatch(/HAVING/);
-      // Solo casos abiertos y hasta 7 días adelante
+      // Solo casos abiertos; hoy y los seis días siguientes (7 cuadros del calendario)
       expect(allParams()).toContain('closed');
-      expect(allParams()).toContain(addDays('2026-03-03', 7));
+      expect(allParams()).toContain(addDays('2026-03-03', 6));
+      expect(allParams()).not.toContain(addDays('2026-03-03', 7));
     });
 
     it('la agenda valida el rango de fechas', async () => {

@@ -37,6 +37,11 @@ import {
   getAdminCountryId,
   getScopedCountryId,
 } from '../common/utils/country-access';
+import {
+  applyCaseCountryScope,
+  assertCaseInScope,
+  caseResponsibleInCountry,
+} from '../common/utils/responsible-scope';
 import { SupervisionReview } from './supervision-review.entity';
 import {
   CATALOG,
@@ -113,10 +118,8 @@ export class SupervisionService {
       )
       .orderBy('c.createdAt', 'DESC')
       .take(20);
-    const countryId = getScopedCountryId(user);
-    if (countryId !== undefined) {
-      query.andWhere('p.countryId = :countryId', { countryId });
-    }
+    // Roles de país: participante de su país y profesional a cargo de su país
+    applyCaseCountryScope(query, user, 'c', 'p');
     const rows = await query.getMany();
     return rows.map((row) => ({
       id: row.id,
@@ -163,7 +166,7 @@ export class SupervisionService {
       if (!caseEntity) {
         throw new NotFoundException(`Caso ${input.caseId} no encontrado`);
       }
-      assertCountryAccess(user, caseEntity.participant?.countryId);
+      await assertCaseInScope(this.cases.manager, user, caseEntity.id);
       caseId = caseEntity.id;
     } else {
       if (!input.superviseeId) {
@@ -229,8 +232,9 @@ export class SupervisionService {
     const countryId = getAdminCountryId(user);
     if (countryId !== undefined) {
       query.andWhere(
-        '(participant.countryId = :countryId OR supervisee.countryId = :countryId)',
-        { countryId },
+        `((participant.countryId = :scopeCountryId AND ${caseResponsibleInCountry('case')})
+          OR supervisee.countryId = :scopeCountryId)`,
+        { scopeCountryId: countryId },
       );
     } else if (user.role?.name !== Role.ADMIN) {
       // SUPERVISOR: solo las revisiones que elaboró
@@ -245,6 +249,12 @@ export class SupervisionService {
       relations: ['case', 'case.participant'],
     });
     if (!review) throw new NotFoundException(`Revisión ${id} no encontrada`);
+    if (
+      user.role?.name === Role.ADMIN_COUNTRY &&
+      review.type === ReviewType.CASE_FILE
+    ) {
+      await assertCaseInScope(this.cases.manager, user, review.case?.id);
+    }
     this.assertCanRead(review, user);
     return review;
   }
@@ -336,7 +346,7 @@ export class SupervisionService {
     });
     if (!caseEntity)
       throw new NotFoundException(`Caso ${caseId} no encontrado`);
-    assertCountryAccess(user, caseEntity.participant?.countryId);
+    await assertCaseInScope(this.cases.manager, user, caseEntity.id);
 
     const hasAttachment = async (
       category?: AttachmentCategory,
@@ -409,11 +419,10 @@ export class SupervisionService {
     const role = user.role?.name;
     if (role === Role.ADMIN) return;
     if (role === Role.ADMIN_COUNTRY) {
-      const countryId =
-        review.type === ReviewType.CASE_FILE
-          ? review.case?.participant?.countryId
-          : review.supervisee?.countryId;
-      assertCountryAccess(user, countryId);
+      // Las revisiones de expediente se validan en findOne (assertCaseInScope)
+      if (review.type !== ReviewType.CASE_FILE) {
+        assertCountryAccess(user, review.supervisee?.countryId);
+      }
       return;
     }
     if (review.reviewerId !== user.id) {

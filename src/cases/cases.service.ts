@@ -54,6 +54,12 @@ import {
   getAdminCountryId,
   getScopedCountryId,
 } from '../common/utils/country-access';
+import {
+  applyCaseCountryScope,
+  assertCaseInScope,
+  assertParticipantInScope,
+  visibleCaseIdsOfParticipant,
+} from '../common/utils/responsible-scope';
 
 /** El usuario es el responsable actual del caso (alias `case`). */
 export const RESPONSIBLE_IS_USER =
@@ -102,7 +108,11 @@ export class CasesService {
         `Participante con ID ${createCaseDto.participantId} no encontrado`,
       );
     }
-    assertCountryAccess(currentUser, participant.countryId);
+    await assertParticipantInScope(
+      this.dataSource.manager,
+      currentUser,
+      participant.id,
+    );
 
     // Usar transacción para garantizar atomicidad
     return await this.dataSource.transaction(async (manager) => {
@@ -480,11 +490,23 @@ export class CasesService {
         `Participante con ID ${participantId} no encontrado`,
       );
     }
+    await assertParticipantInScope(
+      this.dataSource.manager,
+      currentUser,
+      participantId,
+    );
 
-    return await this.caseRepository.find({
+    const cases = await this.caseRepository.find({
       where: { participantId },
       order: { createdAt: 'DESC' },
     });
+    // Roles de país: solo los casos cuyo profesional a cargo es de su país
+    const visible = await visibleCaseIdsOfParticipant(
+      this.dataSource.manager,
+      currentUser,
+      participantId,
+    );
+    return visible ? cases.filter((c) => visible.has(c.id)) : cases;
   }
 
   async findOne(caseId: number, currentUser?: User): Promise<Case> {
@@ -525,7 +547,7 @@ export class CasesService {
       throw new NotFoundException(`Caso con ID ${caseId} no encontrado`);
     }
 
-    assertCountryAccess(currentUser, caseEntity.participant?.countryId);
+    await assertCaseInScope(this.dataSource.manager, currentUser, caseEntity.id);
     this.assertCanReadCase(caseEntity, currentUser);
     return caseEntity;
   }
@@ -1517,10 +1539,23 @@ export class CasesService {
         `Participante con ID ${participantId} no encontrado`,
       );
     }
-    assertCountryAccess(currentUser, participant.countryId);
-    const cases = await this.dataSource
-      .getRepository(Case)
-      .find({ where: { participantId }, select: ['id'], order: { id: 'ASC' } });
+    await assertParticipantInScope(
+      this.dataSource.manager,
+      currentUser,
+      participantId,
+    );
+    const visible = await visibleCaseIdsOfParticipant(
+      this.dataSource.manager,
+      currentUser,
+      participantId,
+    );
+    const cases = (
+      await this.dataSource.getRepository(Case).find({
+        where: { participantId },
+        select: ['id'],
+        order: { id: 'ASC' },
+      })
+    ).filter((c) => !visible || visible.has(c.id));
     const histories: Awaited<ReturnType<typeof this.getProfessionalHistory>>[] =
       [];
     for (const c of cases) {
@@ -1569,7 +1604,6 @@ export class CasesService {
 
   /** Informes pendientes de aprobación (ADMIN_COUNTRY: solo casos de su país). */
   async getPendingTransfers(currentUser?: User): Promise<CaseTransfer[]> {
-    const countryId = getScopedCountryId(currentUser);
     const query = this.dataSource
       .getRepository(CaseTransfer)
       .createQueryBuilder('transfer')
@@ -1577,9 +1611,7 @@ export class CasesService {
       .innerJoinAndSelect('case.participant', 'participant')
       .where('transfer.status = :status', { status: TransferStatus.PENDING })
       .orderBy('transfer.createdAt', 'ASC');
-    if (countryId !== undefined) {
-      query.andWhere('participant.countryId = :countryId', { countryId });
-    }
+    applyCaseCountryScope(query, currentUser, 'case', 'participant');
     return await query.getMany();
   }
 
@@ -1703,7 +1735,6 @@ export class CasesService {
     limit: number;
     totalPages: number;
   }> {
-    const countryId = getScopedCountryId(currentUser);
     const query = this.caseRepository
       .createQueryBuilder('case')
       .leftJoinAndSelect('case.participant', 'participant')
@@ -1711,9 +1742,7 @@ export class CasesService {
       .orderBy('case.createdAt', 'DESC')
       .skip((page - 1) * limit)
       .take(limit);
-    if (countryId !== undefined) {
-      query.andWhere('participant.countryId = :countryId', { countryId });
-    }
+    applyCaseCountryScope(query, currentUser, 'case', 'participant');
     const [data, total] = await query.getManyAndCount();
 
     return { data, total, page, limit, totalPages: Math.ceil(total / limit) };
@@ -1723,16 +1752,13 @@ export class CasesService {
     data: Case[];
     total: number;
   }> {
-    const countryId = getScopedCountryId(currentUser);
     const query = this.caseRepository
       .createQueryBuilder('case')
       .leftJoinAndSelect('case.participant', 'participant')
       .leftJoinAndSelect('case.createdBy', 'createdBy')
       .loadRelationCountAndMap('case.progressNotesCount', 'case.progressNotes')
       .orderBy('case.createdAt', 'DESC');
-    if (countryId !== undefined) {
-      query.andWhere('participant.countryId = :countryId', { countryId });
-    }
+    applyCaseCountryScope(query, currentUser, 'case', 'participant');
     const data = await query.getMany();
 
     return { data, total: data.length };
@@ -1743,14 +1769,17 @@ export class CasesService {
    * Retorna todos los casos del sistema con datos del participante y del
    * profesional responsable, soporta filtros y paginación.
    */
-  async findAllForSupervision(params: {
+  async findAllForSupervision(
+    params: {
     page?: number;
     limit?: number;
     status?: CaseStatus;
     professionalId?: number;
     participantId?: number;
     search?: string;
-  }): Promise<{
+    },
+    currentUser?: User,
+  ): Promise<{
     data: Array<{
       id: number;
       status: CaseStatus;
@@ -1786,6 +1815,8 @@ export class CasesService {
       .orderBy('case.createdAt', 'DESC')
       .skip((page - 1) * limit)
       .take(limit);
+    // Roles de país: participante de su país y profesional a cargo de su país
+    applyCaseCountryScope(qb, currentUser, 'case', 'participant');
 
     if (params.status) {
       qb.andWhere('case.status = :status', { status: params.status });
@@ -1867,20 +1898,20 @@ export class CasesService {
     if (!seesOthers && Number(currentUser.id) !== Number(userId)) {
       throw new ForbiddenException('Solo puede consultar sus propios casos');
     }
-    const result = await this.findCaseSummaries({
-      userId,
-      ...countryScope(currentUser),
-    });
+    const result = await this.findCaseSummaries({ userId }, currentUser);
     return { userId, ...result };
   }
 
   async findCasesByCountry(countryId: number, currentUser: User) {
     assertCountryAccess(currentUser, countryId);
-    const result = await this.findCaseSummaries({ countryId });
+    const result = await this.findCaseSummaries({ countryId }, currentUser);
     return { countryId, ...result };
   }
 
-  private async findCaseSummaries(scope: { userId?: number; countryId?: number }) {
+  private async findCaseSummaries(
+    scope: { userId?: number; countryId?: number },
+    currentUser?: User,
+  ) {
     const query = this.caseRepository
       .createQueryBuilder('case')
       .leftJoinAndSelect('case.participant', 'participant')
@@ -1900,6 +1931,8 @@ export class CasesService {
         countryId: scope.countryId,
       });
     }
+    // Roles de país: además, el profesional a cargo debe ser de su país
+    applyCaseCountryScope(query, currentUser, 'case', 'participant');
     const cases = await query.getMany();
 
     const mappedCases = cases
@@ -1942,11 +1975,9 @@ export class CasesService {
       .leftJoinAndSelect('case.followUpPlans', 'followUpPlans')
       .loadRelationCountAndMap('case.progressNotesCount', 'case.progressNotes');
 
-    const adminCountryId = getAdminCountryId(currentUser);
-    if (adminCountryId !== undefined) {
-      query.where('participant.countryId = :countryId', {
-        countryId: adminCountryId,
-      });
+    if (getAdminCountryId(currentUser) !== undefined) {
+      // Su país: participante de su país y profesional a cargo de su país
+      applyCaseCountryScope(query, currentUser, 'case', 'participant');
     } else {
       query.where(RESPONSIBLE_IS_USER, { userId: Number(currentUser.id) });
     }

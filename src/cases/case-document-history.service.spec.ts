@@ -9,6 +9,7 @@ import {
   historicalUser,
 } from './case-document-history.service';
 import { CaseDocumentHistory } from './entities/case-document-history.entity';
+import { fakeResponsibleScope } from '../common/utils/responsible-scope-fake-spec';
 
 describe('CaseDocumentHistoryService', () => {
   const service = new CaseDocumentHistoryService({} as DataSource);
@@ -125,23 +126,26 @@ describe('CaseDocumentHistoryService', () => {
     expect(loadCase).not.toHaveBeenCalled();
   });
 
-  it('denies the PDF after a participant moves to another country, before reading snapshots', async () => {
+  it.each([
+    ['the participant moved to another country', { countryId: 3, responsibleId: 7, responsibleCountryId: 1 }],
+    ['the professional in charge belongs to another country', { countryId: 1, responsibleId: 7, responsibleCountryId: 3 }],
+  ])('denies the PDF when %s, before reading snapshots', async (_label, facts) => {
+    const scope = fakeResponsibleScope({ case: () => facts });
     const findOneBy = jest.fn();
-    const count = jest.fn().mockResolvedValue(0);
     const manager = {
       findOne: jest.fn()
         .mockResolvedValueOnce({ ...entity, participantId: 12 })
         .mockResolvedValueOnce({ countryId: 1 }),
-      count, findOneBy,
+      findOneBy,
     } as unknown as EntityManager;
     const source = {
       transaction: (_level: string, callback: (manager: EntityManager) => Promise<unknown>) => callback(manager),
     } as DataSource;
-    await expect(new CaseDocumentHistoryService(source).getDocumentCase(1, user(Role.ADMIN_COUNTRY)))
+    const actor = user(Role.ADMIN_COUNTRY, 99);
+    await expect(new CaseDocumentHistoryService(source).getDocumentCase(1, actor))
       .rejects.toBeInstanceOf(ForbiddenException);
-    expect(count).toHaveBeenCalledWith(expect.anything(), {
-      where: { id: 12, countryId: 1 }, withDeleted: true,
-    });
+    expect(scope.assertCaseInScope).toHaveBeenCalledWith(manager, actor, 1);
     expect(findOneBy).not.toHaveBeenCalled();
+    jest.restoreAllMocks();
   });
 });

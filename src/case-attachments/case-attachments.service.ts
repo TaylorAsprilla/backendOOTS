@@ -20,6 +20,7 @@ import { Case } from '../participants/entities/case.entity';
 import { User } from '../users/entities/user.entity';
 import { CaseStatus, CaseType, Role } from '../common/enums';
 import { assertCountryAccess } from '../common/utils/country-access';
+import { assertCaseInScope } from '../common/utils/responsible-scope';
 import { CaseAttachment, CaseAttachmentEvent } from './case-attachment.entity';
 import {
   AttachmentAction,
@@ -107,7 +108,7 @@ export class CaseAttachmentsService {
 
     const role = user.role?.name;
     if (role === Role.ADMIN_COUNTRY) {
-      assertCountryAccess(user, caseEntity.participant?.countryId);
+      await assertCaseInScope(this.cases.manager, user, caseEntity.id);
     } else if (role !== Role.ADMIN) {
       const mine =
         Number(caseEntity.createdById) === Number(user.id) ||

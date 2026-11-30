@@ -8,11 +8,25 @@ import { ProgressNote } from '../participants/entities/progress-note.entity';
 import { User } from '../users/entities/user.entity';
 import { CaseDocumentHistoryService } from './case-document-history.service';
 import { CasesService, RESPONSIBLE_IS_USER } from './cases.service';
+import {
+  fakeResponsibleScope,
+  ScopeFacts,
+} from '../common/utils/responsible-scope-fake-spec';
 
 const user = (id: number, role: Role, countryId?: number) =>
   Object.assign(new User(), { id, countryId, role: { name: role } });
 
 describe('CasesService - responsable actual del caso', () => {
+  // Alcance por país: el caso es del país 3 y su responsable (50) también
+  let scopeFacts: ScopeFacts | undefined;
+
+  beforeEach(() => {
+    scopeFacts = { countryId: 3, responsibleId: 50, responsibleCountryId: 3 };
+    fakeResponsibleScope({ case: () => scopeFacts, participant: () => scopeFacts });
+  });
+
+  afterEach(() => jest.restoreAllMocks());
+
   const build = (
     entity: Partial<Case>,
     existingNotes: { id: number }[] = [],
@@ -177,6 +191,27 @@ describe('CasesService - responsable actual del caso', () => {
       },
     );
 
+    it.each([Role.ADMIN_COUNTRY, Role.SUPERVISOR, Role.COORDINADOR])(
+      '%s no abre un caso de su país cuyo profesional a cargo es de otro país',
+      async (role) => {
+        const { service } = build(transferred(), [], repo());
+        scopeFacts = { countryId: 3, responsibleId: 50, responsibleCountryId: 1 };
+        await expect(service.findOne(4, user(20, role, 3))).rejects.toBeInstanceOf(
+          ForbiddenException,
+        );
+        // ADMIN sí
+        await expect(service.findOne(4, user(1, Role.ADMIN))).resolves.toBe(stored);
+      },
+    );
+
+    it('un rol de país sí abre el caso que él mismo tiene a cargo, aunque el participante sea de otro país', async () => {
+      const { service } = build(transferred(), [], repo());
+      scopeFacts = { countryId: 1, responsibleId: 20, responsibleCountryId: 3 };
+      await expect(
+        service.findOne(4, user(20, Role.SUPERVISOR, 3)),
+      ).resolves.toBe(stored);
+    });
+
     it('SUPERVISOR abre casos de su país y no de otro', async () => {
       const { service } = build(transferred(), [], repo());
       await expect(
@@ -240,10 +275,12 @@ describe('CasesService - responsable actual del caso', () => {
       await service.findMyCasesPage(user(99, Role.ADMIN_COUNTRY, 3), {
         limit: 5000,
       });
-      expect(query.where).toHaveBeenCalledWith(
-        'participant.countryId = :countryId',
-        { countryId: 3 },
+      // Participante de su país y profesional a cargo de su país
+      expect(query.andWhere).toHaveBeenCalledWith(
+        expect.stringContaining('scope_cu'),
+        { scopeCountryId: 3, scopeUserId: 99 },
       );
+      expect(query.where).not.toHaveBeenCalled();
       expect(query.take).toHaveBeenCalledWith(100);
     });
   });

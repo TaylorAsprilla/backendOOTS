@@ -21,6 +21,11 @@ import {
   getScopedCountryId,
 } from '../common/utils/country-access';
 import {
+  applyParticipantCountryScope,
+  assertParticipantInScope,
+  isParticipantInScope,
+} from '../common/utils/responsible-scope';
+import {
   ParticipantAuditAction,
   ParticipantAuditLog,
 } from '../audit/entities/participant-audit-log.entity';
@@ -176,10 +181,8 @@ export class ParticipantsService {
 
   async findAll(searchDto?: SearchParticipantsDto, currentUser?: User) {
     const query = this.participantRepository.createQueryBuilder('participant');
-    const countryId = getScopedCountryId(currentUser);
-    if (countryId !== undefined) {
-      query.andWhere('participant.countryId = :countryId', { countryId });
-    }
+    // Roles de país: participante de su país Y profesional a cargo de su país
+    applyParticipantCountryScope(query, currentUser, 'participant');
 
     // Aplicar filtros básicos
     if (searchDto?.search) {
@@ -212,14 +215,15 @@ export class ParticipantsService {
     data: Participant[];
     total: number;
   }> {
-    const participants = await this.participantRepository
+    const query = this.participantRepository
       .createQueryBuilder('participant')
-      .setFindOptions({
-        where: countryScope(currentUser),
-        order: { createdAt: 'DESC' },
-      })
-      .loadRelationCountAndMap('participant.casesCount', 'participant.cases')
-      .getMany();
+      .setFindOptions({ order: { createdAt: 'DESC' } })
+      .loadRelationCountAndMap('participant.casesCount', 'participant.cases');
+    const participants = await applyParticipantCountryScope(
+      query,
+      currentUser,
+      'participant',
+    ).getMany();
 
     return {
       data: participants,
@@ -248,7 +252,11 @@ export class ParticipantsService {
       throw new NotFoundException(`Participant with ID ${id} not found`);
     }
 
-    assertCountryAccess(currentUser, participant.countryId);
+    await assertParticipantInScope(
+      this.participantRepository.manager,
+      currentUser,
+      participant.id,
+    );
     return participant;
   }
 
@@ -441,7 +449,7 @@ export class ParticipantsService {
       if (!participant) {
         throw new NotFoundException(`Participant with ID ${id} not found`);
       }
-      assertCountryAccess(currentUser, participant.countryId);
+      await assertParticipantInScope(manager, currentUser, participant.id);
       await manager.softDelete(Participant, id);
       await this.recordAudit(
         manager,
@@ -477,20 +485,15 @@ export class ParticipantsService {
   }
 
   async getDemographicStats(currentUser?: User) {
-    const scope = countryScope(currentUser);
-    const totalParticipants = await this.participantRepository.count({
-      where: scope,
-    });
-
-    const base = () => {
-      const query = this.participantRepository
-        .createQueryBuilder('p')
-        .where('p.deletedAt IS NULL');
-      if (scope.countryId !== undefined) {
-        query.andWhere('p.countryId = :countryId', scope);
-      }
-      return query;
-    };
+    const base = () =>
+      applyParticipantCountryScope(
+        this.participantRepository
+          .createQueryBuilder('p')
+          .where('p.deletedAt IS NULL'),
+        currentUser,
+        'p',
+      );
+    const totalParticipants = await base().getCount();
 
     // Por género — 1 query
     const genderRaw: { gender: string; count: string }[] = await base()
@@ -590,7 +593,7 @@ export class ParticipantsService {
     documentNumber: string,
     currentUser?: User,
   ): Promise<{ exists: boolean; participant?: any }> {
-    const participant = await this.participantRepository.findOne({
+    const found = await this.participantRepository.findOne({
       where: { documentNumber, ...countryScope(currentUser) },
       select: [
         'id',
@@ -604,6 +607,21 @@ export class ParticipantsService {
         'createdAt',
       ],
     });
+
+    const participant =
+      found &&
+      (await isParticipantInScope(
+        this.participantRepository.manager,
+        currentUser,
+        found.id,
+      ))
+        ? found
+        : null;
+
+    if (found && !participant) {
+      // Existe, pero fuera del alcance del usuario: solo se avisa del duplicado
+      return { exists: true };
+    }
 
     if (participant) {
       return {
@@ -626,17 +644,13 @@ export class ParticipantsService {
   }
 
   async findByUser(userId: number, currentUser?: User) {
-    const participants = await this.participantRepository
+    const listQuery = this.participantRepository
       .createQueryBuilder('participant')
       .setFindOptions({
         // Responsable actual: el asignado por transferencia o, si no hay, quien lo registró
         where: [
-          { assignedToId: userId, ...countryScope(currentUser) },
-          {
-            assignedToId: IsNull(),
-            registeredById: userId,
-            ...countryScope(currentUser),
-          },
+          { assignedToId: userId },
+          { assignedToId: IsNull(), registeredById: userId },
         ],
         order: { createdAt: 'DESC' },
         select: [
@@ -653,8 +667,13 @@ export class ParticipantsService {
           'createdAt',
         ],
       })
-      .loadRelationCountAndMap('participant.casesCount', 'participant.cases')
-      .getMany();
+      .loadRelationCountAndMap('participant.casesCount', 'participant.cases');
+    // Roles de país: además, el profesional a cargo debe ser de su país
+    const participants = await applyParticipantCountryScope(
+      listQuery,
+      currentUser,
+      'participant',
+    ).getMany();
 
     return {
       userId,
@@ -665,7 +684,7 @@ export class ParticipantsService {
 
   async findByCountry(countryId: number, currentUser?: User) {
     assertCountryAccess(currentUser, countryId);
-    const participants = await this.participantRepository
+    const listQuery = this.participantRepository
       .createQueryBuilder('participant')
       .setFindOptions({
         where: { countryId },
@@ -684,8 +703,13 @@ export class ParticipantsService {
           'createdAt',
         ],
       })
-      .loadRelationCountAndMap('participant.casesCount', 'participant.cases')
-      .getMany();
+      .loadRelationCountAndMap('participant.casesCount', 'participant.cases');
+    // Roles de país: además, el profesional a cargo debe ser de su país
+    const participants = await applyParticipantCountryScope(
+      listQuery,
+      currentUser,
+      'participant',
+    ).getMany();
 
     return {
       countryId,
@@ -734,9 +758,15 @@ export class ParticipantsService {
     });
 
     if (participant) {
+      // Avisa del duplicado, pero no identifica a un participante fuera del alcance
+      const visible = await isParticipantInScope(
+        this.participantRepository.manager,
+        currentUser,
+        participant.id,
+      );
       return {
         exists: true,
-        participantId: participant.id,
+        ...(visible ? { participantId: participant.id } : {}),
       };
     }
 

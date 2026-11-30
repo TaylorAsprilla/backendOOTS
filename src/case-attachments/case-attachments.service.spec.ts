@@ -18,6 +18,10 @@ import {
 import { CaseAttachmentsService } from './case-attachments.service';
 import { S3StorageService } from './s3-storage.service';
 import { VirusScannerService } from './virus-scanner.service';
+import {
+  fakeResponsibleScope,
+  ScopeFacts,
+} from '../common/utils/responsible-scope-fake-spec';
 
 const PDF = Buffer.from('%PDF-1.4\n1 0 obj\n<<>>\nendobj\n%%EOF\n');
 const upload = {
@@ -36,6 +40,16 @@ const user = (id: number, role: Role, countryId = 3) =>
   Object.assign(new User(), { id, countryId, role: { name: role } });
 
 describe('CaseAttachmentsService', () => {
+  // Alcance del caso: participante del país 3 y profesional a cargo (7) del país 3
+  let scopeFacts: ScopeFacts | undefined;
+
+  beforeEach(() => {
+    scopeFacts = { countryId: 3, responsibleId: 7, responsibleCountryId: 3 };
+    fakeResponsibleScope({ case: () => scopeFacts });
+  });
+
+  afterEach(() => jest.restoreAllMocks());
+
   const make = (caseOverrides: Partial<Case> = {}, saveFails = false) => {
     const caseEntity = Object.assign(new Case(), {
       id: 4,
@@ -173,6 +187,12 @@ describe('CaseAttachmentsService', () => {
     await expect(
       service.list(4, user(99, Role.ADMIN_COUNTRY, 3)),
     ).resolves.toHaveLength(1);
+    // Caso de su país, pero a cargo de un profesional de otro país
+    scopeFacts = { countryId: 3, responsibleId: 7, responsibleCountryId: 1 };
+    await expect(
+      service.list(4, user(99, Role.ADMIN_COUNTRY, 3)),
+    ).rejects.toBeInstanceOf(ForbiddenException);
+    scopeFacts = { countryId: 3, responsibleId: 7, responsibleCountryId: 3 };
     await expect(service.list(4, user(1, Role.ADMIN, 1))).resolves.toHaveLength(
       1,
     );

@@ -18,6 +18,7 @@ import { FamilyMember } from '../participants/entities/family-member.entity';
 import { User } from '../users/entities/user.entity';
 import { Role } from '../common/enums';
 import { assertCountryAccess } from '../common/utils/country-access';
+import { assertCaseInScope } from '../common/utils/responsible-scope';
 import { CreateCaseDiscussionDto } from './dto/create-case-discussion.dto';
 import { UpdateCaseDiscussionDto } from './dto/update-case-discussion.dto';
 import { FinalizeCaseDiscussionDto } from './dto/finalize-case-discussion.dto';
@@ -65,7 +66,11 @@ export class CaseDiscussionsService {
     currentUser: User,
   ): Promise<CaseDiscussion> {
     const caseEntity = await this.findCaseOrFail(caseId);
-    assertCountryAccess(currentUser, caseEntity.participant?.countryId);
+    await assertCaseInScope(
+      this.caseRepository.manager,
+      currentUser,
+      caseEntity.id,
+    );
     this.assertParticipantMatchesCase(caseEntity, dto.participantId);
     this.assertCanCreateDiscussion(caseEntity, dto.supervisorId, currentUser);
 
@@ -146,7 +151,11 @@ export class CaseDiscussionsService {
     totalPages: number;
   }> {
     const caseEntity = await this.findCaseOrFail(caseId);
-    assertCountryAccess(currentUser, caseEntity.participant?.countryId);
+    await assertCaseInScope(
+      this.caseRepository.manager,
+      currentUser,
+      caseEntity.id,
+    );
     const isAdmin = this.isAdmin(currentUser);
     const isCaseWorker = this.isCaseWorker(caseEntity, currentUser);
 
@@ -203,6 +212,7 @@ export class CaseDiscussionsService {
     currentUser: User,
   ): Promise<CaseDiscussion> {
     const discussion = await this.findDiscussionOrFail(caseId, discussionId);
+    await this.assertDiscussionInScope(discussion, currentUser);
     this.assertCanAccessDiscussion(discussion, currentUser);
     return discussion;
   }
@@ -214,6 +224,7 @@ export class CaseDiscussionsService {
     currentUser: User,
   ): Promise<CaseDiscussion> {
     const discussion = await this.findDiscussionOrFail(caseId, discussionId);
+    await this.assertDiscussionInScope(discussion, currentUser);
     const access = this.assertCanEditDiscussion(discussion, currentUser);
 
     if (dto.participantId !== undefined) {
@@ -278,6 +289,7 @@ export class CaseDiscussionsService {
     currentUser: User,
   ): Promise<CaseDiscussion> {
     const discussion = await this.findDiscussionOrFail(caseId, discussionId);
+    await this.assertDiscussionInScope(discussion, currentUser);
     this.assertCanEditDiscussion(discussion, currentUser);
 
     if (discussion.status === CaseDiscussionStatus.ANULADA) {
@@ -327,6 +339,7 @@ export class CaseDiscussionsService {
   ): Promise<CaseDiscussion> {
     const discussion = await this.findDiscussionOrFail(caseId, discussionId);
     const isAdmin = this.isAdmin(currentUser);
+    await this.assertDiscussionInScope(discussion, currentUser);
     this.assertCanAccessDiscussion(discussion, currentUser);
 
     if (discussion.status === CaseDiscussionStatus.ANULADA) {
@@ -480,11 +493,22 @@ export class CaseDiscussionsService {
     throw new ForbiddenException('Usuario sin permisos');
   }
 
+  /** Roles de país: el caso de la discusión debe estar en su alcance. */
+  private async assertDiscussionInScope(
+    discussion: CaseDiscussion,
+    currentUser: User,
+  ): Promise<void> {
+    await assertCaseInScope(
+      this.caseRepository.manager,
+      currentUser,
+      discussion.case?.id,
+    );
+  }
+
   private assertCanAccessDiscussion(
     discussion: CaseDiscussion,
     currentUser: User,
   ): void {
-    assertCountryAccess(currentUser, discussion.case?.participant?.countryId);
     if (this.isAdmin(currentUser)) {
       return;
     }
@@ -504,7 +528,6 @@ export class CaseDiscussionsService {
     discussion: CaseDiscussion,
     currentUser: User,
   ): 'admin' | 'worker' | 'supervisor' {
-    assertCountryAccess(currentUser, discussion.case?.participant?.countryId);
     if (this.isAdmin(currentUser)) {
       return 'admin';
     }

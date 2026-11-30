@@ -6,6 +6,10 @@ import {
 } from '../cases/entities/case-transfer.entity';
 import { CaseStatus } from '../common/enums';
 import { getAdminCountryId } from '../common/utils/country-access';
+import {
+  applyCaseCountryScope,
+  applyParticipantCountryScope,
+} from '../common/utils/responsible-scope';
 import { Case } from '../participants/entities/case.entity';
 import { Participant } from '../participants/entities/participant.entity';
 import { User } from '../users/entities/user.entity';
@@ -15,7 +19,7 @@ type Raw = Record<string, unknown>;
 
 /** Días sin nota de progreso para considerar inactivo un caso abierto. */
 export const INACTIVE_DAYS = 30;
-/** Ventana de citas próximas en "Mi día". */
+/** Días que muestra el calendario de "Mi día", contando hoy. */
 export const UPCOMING_DAYS = 7;
 
 const DAY_MS = 86_400_000;
@@ -44,11 +48,9 @@ export class MyWorkService {
       .getRepository(Case)
       .createQueryBuilder('c')
       .innerJoin('c.participant', 'p');
-    const countryId = getAdminCountryId(user);
-    if (countryId !== undefined) {
-      return qb.where('p.countryId = :scopeCountryId', {
-        scopeCountryId: countryId,
-      });
+    if (getAdminCountryId(user) !== undefined) {
+      // Su país: participante de su país y profesional a cargo de su país
+      return applyCaseCountryScope(qb, user, 'c', 'p');
     }
     return qb.where(
       '(c.assignedToId = :scopeUserId OR (c.assignedToId IS NULL AND c.createdById = :scopeUserId))',
@@ -82,11 +84,8 @@ export class MyWorkService {
     const participants = this.dataSource
       .getRepository(Participant)
       .createQueryBuilder('p');
-    const countryId = getAdminCountryId(user);
-    if (countryId !== undefined) {
-      participants.where('p.countryId = :scopeCountryId', {
-        scopeCountryId: countryId,
-      });
+    if (getAdminCountryId(user) !== undefined) {
+      applyParticipantCountryScope(participants, user, 'p');
     } else {
       participants.where(
         '(p.assignedToId = :scopeUserId OR (p.assignedToId IS NULL AND p.registeredById = :scopeUserId))',
@@ -201,7 +200,8 @@ export class MyWorkService {
   /** Qué atender hoy: citas vencidas y próximas, casos inactivos e informes por elaborar. */
   async day(user: User, todayParam?: string) {
     const today = todayParam ?? serverToday();
-    const until = addDays(today, UPCOMING_DAYS);
+    // Hoy y los seis días siguientes: un cuadro por día en el calendario
+    const until = addDays(today, UPCOMING_DAYS - 1);
     const cutoff = new Date(
       new Date(`${today}T00:00:00Z`).getTime() - INACTIVE_DAYS * DAY_MS,
     );
