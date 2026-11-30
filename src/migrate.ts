@@ -167,6 +167,26 @@ export async function runMigrations() {
       }
     }
 
+    // ── 6b. participants.assigned_to_id: responsable actual ───────────────
+    // registered_by_id se conserva siempre (historial); este campo cambia al
+    // aprobar una transferencia.
+    const [assignedRows] = await connection.query<ColumnRow[]>(
+      `SELECT COLUMN_NAME FROM information_schema.COLUMNS
+       WHERE TABLE_SCHEMA = ? AND TABLE_NAME = 'participants' AND COLUMN_NAME = 'assigned_to_id'`,
+      [process.env.DB_DATABASE],
+    );
+    if (assignedRows.length === 0) {
+      await connection.query(
+        `ALTER TABLE participants
+           ADD COLUMN assigned_to_id INT UNSIGNED NULL,
+           ADD CONSTRAINT fk_participants_assigned_to_id
+             FOREIGN KEY (assigned_to_id) REFERENCES users (id)`,
+      );
+      console.log('[migrate] ✓ Added participants.assigned_to_id');
+    } else {
+      console.log('[migrate] · participants.assigned_to_id already exists, skipping');
+    }
+
     // ── 7. case_attachments / case_attachment_events ─────────────────────
     await connection.query(
       `CREATE TABLE IF NOT EXISTS case_attachments (
@@ -266,6 +286,32 @@ export async function runMigrations() {
     } else {
       console.log('[migrate] · users.avatar_tour_seen_at already exists, skipping');
     }
+
+    // ── 11. notifications ─────────────────────────────────────────────────
+    await connection.query(
+      `CREATE TABLE IF NOT EXISTS notifications (
+        id INT UNSIGNED NOT NULL AUTO_INCREMENT,
+        user_id INT UNSIGNED NOT NULL,
+        type VARCHAR(30) NOT NULL,
+        title VARCHAR(150) NOT NULL,
+        message VARCHAR(500) NOT NULL,
+        entity_type VARCHAR(30) NULL,
+        entity_id INT UNSIGNED NULL,
+        action_url VARCHAR(255) NULL,
+        event_key VARCHAR(120) NOT NULL,
+        is_read TINYINT(1) NOT NULL DEFAULT 0,
+        read_at DATETIME NULL,
+        dismissed_at DATETIME NULL,
+        created_at DATETIME(6) NOT NULL DEFAULT CURRENT_TIMESTAMP(6),
+        updated_at DATETIME(6) NOT NULL DEFAULT CURRENT_TIMESTAMP(6) ON UPDATE CURRENT_TIMESTAMP(6),
+        PRIMARY KEY (id),
+        UNIQUE KEY UQ_notifications_user_event (user_id, event_key),
+        KEY IDX_notifications_user_read_created (user_id, is_read, created_at),
+        KEY IDX_notifications_user_created (user_id, created_at),
+        CONSTRAINT fk_notifications_user FOREIGN KEY (user_id) REFERENCES users (id) ON DELETE CASCADE
+      ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci`,
+    );
+    console.log('[migrate] ✓ notifications table ensured');
 
     console.log('[migrate] All migrations completed successfully');
   } finally {

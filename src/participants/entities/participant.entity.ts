@@ -164,9 +164,27 @@ export class Participant {
   registeredById!: number;
 
   // RELACIONES
+  /** Profesional que registró al participante. Nunca se modifica (historial). */
   @ManyToOne(() => User, { eager: true })
   @JoinColumn({ name: 'registered_by_id' })
   registeredBy!: User;
+
+  /**
+   * Profesional responsable actual. NULL = sigue con quien lo registró.
+   * Se actualiza al aprobar una transferencia; el recorrido completo queda en
+   * `case_transfers`.
+   */
+  @Column({
+    name: 'assigned_to_id',
+    type: 'int',
+    unsigned: true,
+    nullable: true,
+  })
+  assignedToId?: number | null;
+
+  @ManyToOne(() => User, { nullable: true, eager: false })
+  @JoinColumn({ name: 'assigned_to_id' })
+  assignedTo?: User | null;
 
   // CONTACTOS DE EMERGENCIA (M:N - un contacto puede ser para varios participantes)
   @OneToMany(() => ParticipantEmergencyContact, (pivot) => pivot.participant, {
