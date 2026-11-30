@@ -8,6 +8,7 @@ import {
 } from '@nestjs/common';
 import { DataSource, EntityManager, In } from 'typeorm';
 import { CaseStatus, Role } from '../common/enums';
+import { CASE_ASSIGNABLE_ROLES } from '../common/enums/role.enum';
 import { Case } from '../participants/entities/case.entity';
 import { Participant } from '../participants/entities/participant.entity';
 import { User } from '../users/entities/user.entity';
@@ -361,7 +362,13 @@ export class CaseDocumentHistoryService {
       const caseEntity = await manager.findOne(Case, {
         where: { id: caseId },
         loadEagerRelations: false,
-        select: { id: true, participantId: true, createdById: true, status: true },
+        select: {
+          id: true,
+          participantId: true,
+          createdById: true,
+          assignedToId: true,
+          status: true,
+        },
       });
       if (!caseEntity) throw new NotFoundException('Caso no encontrado');
       const scope = await manager.findOne(CaseDocumentHistory, {
@@ -428,6 +435,13 @@ export class CaseDocumentHistoryService {
       role === Role.TRABAJO_SOCIAL &&
       entity.createdById != null &&
       Number(entity.createdById) === Number(user.id)
+    )
+      return;
+    // Responsable actual del caso (lo recibió por transferencia)
+    if (
+      entity.assignedToId != null &&
+      Number(entity.assignedToId) === Number(user.id) &&
+      CASE_ASSIGNABLE_ROLES.includes(role as Role)
     )
       return;
     throw new ForbiddenException(

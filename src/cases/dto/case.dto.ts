@@ -10,6 +10,7 @@ import {
   IsNumber,
   IsBoolean,
   IsDateString,
+  IsInt,
 } from 'class-validator';
 import { Type } from 'class-transformer';
 import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
@@ -289,6 +290,16 @@ export class CreateInterventionPlanDto {
 }
 
 export class CreateProgressNoteDto {
+  @ApiProperty({
+    description:
+      'ID de una nota ya guardada. Si se envía, la nota se conserva sin cambios; sin ID se crea una nueva.',
+    required: false,
+  })
+  @IsOptional()
+  @Type(() => Number)
+  @IsInt()
+  id?: number;
+
   @ApiProperty({
     description: 'Fecha de inicio de la sesión',
     example: '2024-03-01',

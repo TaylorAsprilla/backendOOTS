@@ -211,6 +211,25 @@ export async function runMigrations() {
     }
     await ensureIndex('cases', 'IDX_cases_assigned_to', 'assigned_to_id');
 
+    // ── 6d. progress_notes.created_by_id: autor de cada nota ─────────────
+    // NULL en las notas anteriores (su autor no quedó registrado).
+    const [noteAuthorRows] = await connection.query<ColumnRow[]>(
+      `SELECT COLUMN_NAME FROM information_schema.COLUMNS
+       WHERE TABLE_SCHEMA = ? AND TABLE_NAME = 'progress_notes' AND COLUMN_NAME = 'created_by_id'`,
+      [process.env.DB_DATABASE],
+    );
+    if (noteAuthorRows.length === 0) {
+      await connection.query(
+        `ALTER TABLE progress_notes
+           ADD COLUMN created_by_id INT UNSIGNED NULL,
+           ADD CONSTRAINT fk_progress_notes_created_by_id
+             FOREIGN KEY (created_by_id) REFERENCES users (id)`,
+      );
+      console.log('[migrate] ✓ Added progress_notes.created_by_id');
+    } else {
+      console.log('[migrate] · progress_notes.created_by_id already exists, skipping');
+    }
+
     // ── 7. case_attachments / case_attachment_events ─────────────────────
     await connection.query(
       `CREATE TABLE IF NOT EXISTS case_attachments (

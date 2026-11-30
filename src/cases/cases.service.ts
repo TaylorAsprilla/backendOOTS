@@ -39,6 +39,7 @@ import {
   UpdateCaseStatusDto,
   SubmitTransferReportDto,
   TransferCaseDto,
+  CreateProgressNoteDto,
 } from './dto/case.dto';
 import {
   CASE_ASSIGNABLE_ROLES,
@@ -53,6 +54,10 @@ import {
   getAdminCountryId,
   getScopedCountryId,
 } from '../common/utils/country-access';
+
+/** El usuario es el responsable actual del caso (alias `case`). */
+export const RESPONSIBLE_IS_USER =
+  '(case.assignedToId = :userId OR (case.assignedToId IS NULL AND case.createdById = :userId))';
 
 @Injectable()
 export class CasesService {
@@ -313,6 +318,7 @@ export class CasesService {
               observations: noteData.observations,
               agreements: noteData.agreements,
               caseId: savedCase.id,
+              createdById: createdById ?? null,
             }),
           );
 
@@ -520,7 +526,79 @@ export class CasesService {
     }
 
     assertCountryAccess(currentUser, caseEntity.participant?.countryId);
+    this.assertCanReadCase(caseEntity, currentUser);
     return caseEntity;
+  }
+
+  /**
+   * PSICOLOGO y ORIENTADOR solo abren casos de los que son responsables o que
+   * crearon. (TRABAJO_SOCIAL y USER conservan el acceso que ya tenían.)
+   */
+  private assertCanReadCase(caseEntity: Case, currentUser?: User): void {
+    const role = currentUser?.role?.name as Role | undefined;
+    if (role !== Role.PSICOLOGO && role !== Role.ORIENTADOR) return;
+    const userId = Number(currentUser?.id);
+    const responsibleId = caseEntity.assignedToId ?? caseEntity.createdById;
+    if (
+      Number(responsibleId) !== userId &&
+      Number(caseEntity.createdById) !== userId
+    ) {
+      throw new ForbiddenException('No tiene acceso a este caso');
+    }
+  }
+
+  /**
+   * Agrega UNA nota de progreso sin reenviar el caso completo (registro
+   * rápido). Solo el responsable del caso (o ADMIN_COUNTRY de su país) y solo
+   * con el caso abierto. Las notas anteriores no se tocan.
+   */
+  async addProgressNote(
+    caseId: number,
+    dto: CreateProgressNoteDto,
+    currentUser: User,
+  ): Promise<ProgressNote> {
+    if (getScopedCountryId(currentUser) !== undefined) {
+      await this.findOne(caseId, currentUser);
+    }
+    const { note, caseEntity } = await this.dataSource.transaction(
+      async (manager) => {
+        const locked = await this.documentHistory.lockCase(manager, caseId);
+        this.assertCaseCreator(locked, currentUser.id, currentUser);
+        this.documentHistory.assertOpen(locked);
+        const saved = await manager.save(
+          manager.create(ProgressNote, {
+            startDate: new Date(dto.startDate),
+            endDate: dto.endDate ? new Date(dto.endDate) : undefined,
+            startTime: dto.startTime,
+            endTime: dto.endTime,
+            attended: dto.attended,
+            absenceReason: dto.absenceReason,
+            approachTypeId: dto.approachTypeId,
+            processTypeId: dto.processTypeId,
+            summary: dto.summary,
+            observations: dto.observations,
+            agreements: dto.agreements,
+            caseId,
+            createdById: currentUser.id,
+          }),
+        );
+        return { note: saved, caseEntity: locked };
+      },
+    );
+    if (this.notifications) {
+      await this.notifications.notify({
+        recipientIds: [caseEntity.assignedToId, caseEntity.createdById],
+        actorId: currentUser.id,
+        type: NotificationType.CASE,
+        title: 'Nueva nota de progreso',
+        message: `Se registró una nota de progreso en ${this.caseLabel(caseEntity)}.`,
+        entityType: NotificationEntityType.CASE,
+        entityId: caseEntity.id,
+        actionUrl: this.caseUrl(caseEntity.id),
+        eventKey: `case:${caseEntity.id}:note:${note.id}`,
+      });
+    }
+    return note;
   }
 
   private async updateCaseInternal(
@@ -644,11 +722,47 @@ export class CasesService {
 
       if (updateCaseDto.progressNotes?.length) {
         const progressRepo = manager.getRepository(ProgressNote);
-        await progressRepo.delete({ caseId });
-        const newNotes = updateCaseDto.progressNotes.map((note) =>
-          progressRepo.create({ ...note, caseId }),
-        );
-        await progressRepo.save(newNotes);
+        const incoming = updateCaseDto.progressNotes;
+        if (incoming.some((note) => note.id != null)) {
+          // Las notas ya guardadas se conservan tal cual (id, fecha de registro
+          // y autor): son la base del seguimiento por profesional. Solo se
+          // insertan las nuevas y se quitan las que el usuario eliminó.
+          const existing = await progressRepo.find({
+            where: { caseId },
+            select: { id: true },
+          });
+          const kept = new Set(
+            incoming.map((note) => Number(note.id)).filter((id) => id > 0),
+          );
+          const removed = existing
+            .map((note) => note.id)
+            .filter((id) => !kept.has(id));
+          if (removed.length) await progressRepo.delete(removed);
+          const existingIds = new Set(existing.map((note) => note.id));
+          const fresh = incoming
+            .filter((note) => !existingIds.has(Number(note.id)))
+            .map(({ id: _ignored, ...note }) =>
+              progressRepo.create({
+                ...note,
+                caseId,
+                createdById: currentUserId,
+              }),
+            );
+          if (fresh.length) await progressRepo.save(fresh);
+        } else {
+          // Sin ids (primer guardado o cliente anterior): se reemplaza la lista
+          const hadNotes = await progressRepo.count({ where: { caseId } });
+          await progressRepo.delete({ caseId });
+          const newNotes = incoming.map(({ id: _ignored, ...note }) =>
+            progressRepo.create({
+              ...note,
+              caseId,
+              // Solo se atribuye autor si no se están reescribiendo notas previas
+              createdById: hadNotes ? null : currentUserId,
+            }),
+          );
+          await progressRepo.save(newNotes);
+        }
       }
 
       if (updateCaseDto.closingNote) {
@@ -1316,7 +1430,18 @@ export class CasesService {
         current: p.end === null,
         work: {
           progressNotes: notes
-            .filter((n) => within(n.createdAt, p))
+            // Autor registrado si existe; en notas anteriores, por fecha
+            .filter((n) =>
+              n.createdById != null
+                ? Number(n.createdById) === Number(p.professionalId) &&
+                  (within(n.createdAt, p) ||
+                    !periods.some(
+                      (other) =>
+                        Number(other.professionalId) ===
+                          Number(n.createdById) && within(n.createdAt, other),
+                    ))
+                : within(n.createdAt, p),
+            )
             .map((n) => ({
               id: n.id,
               createdAt: n.createdAt,
@@ -1518,9 +1643,12 @@ export class CasesService {
     // ADMIN_COUNTRY puede editar cualquier caso de su país; la pertenencia al
     // país ya se verificó con findOne() antes de abrir la transacción.
     if (getAdminCountryId(currentUser) !== undefined) return;
-    if (Number(caseEntity.createdById) !== Number(currentUserId)) {
+    // Responsable actual: el asignado por transferencia o, si nunca se
+    // transfirió, quien creó el caso.
+    const responsibleId = caseEntity.assignedToId ?? caseEntity.createdById;
+    if (Number(responsibleId) !== Number(currentUserId)) {
       throw new ForbiddenException(
-        'Solo el usuario que creó el caso puede editarlo',
+        'Solo el profesional responsable del caso puede editarlo',
       );
     }
   }
@@ -1731,6 +1859,14 @@ export class CasesService {
   }
 
   async findCasesByUser(userId: number, currentUser?: User) {
+    const role = currentUser?.role?.name as Role | undefined;
+    const seesOthers =
+      !currentUser ||
+      role === Role.ADMIN ||
+      getScopedCountryId(currentUser) !== undefined;
+    if (!seesOthers && Number(currentUser.id) !== Number(userId)) {
+      throw new ForbiddenException('Solo puede consultar sus propios casos');
+    }
     const result = await this.findCaseSummaries({
       userId,
       ...countryScope(currentUser),
@@ -1750,12 +1886,14 @@ export class CasesService {
       .leftJoinAndSelect('case.participant', 'participant')
       .leftJoinAndSelect('participant.country', 'country')
       .leftJoinAndSelect('case.createdBy', 'createdBy')
+      .leftJoinAndSelect('case.assignedTo', 'assignedTo')
       .leftJoinAndSelect('case.closingNote', 'closingNote')
       .leftJoinAndSelect('case.followUpPlans', 'followUpPlans')
       .loadRelationCountAndMap('case.progressNotesCount', 'case.progressNotes')
       .orderBy('case.createdAt', 'DESC');
     if (scope.userId !== undefined) {
-      query.where('case.createdById = :userId', { userId: scope.userId });
+      // Casos de los que es responsable hoy (incluye los recibidos por transferencia)
+      query.where(RESPONSIBLE_IS_USER, { userId: scope.userId });
     }
     if (scope.countryId !== undefined) {
       query.andWhere('participant.countryId = :countryId', {
@@ -1766,54 +1904,156 @@ export class CasesService {
 
     const mappedCases = cases
       .filter((caseEntity) => caseEntity.participant != null)
-      .map((caseEntity) => ({
-        id: caseEntity.id,
-        caseNumber: caseEntity.caseNumber,
-        caseType: caseEntity.caseType,
-        status: caseEntity.status,
-        consultationReason: caseEntity.consultationReason,
-        intervention: caseEntity.intervention,
-        referrals: caseEntity.referrals,
-        closingNote: caseEntity.closingNote?.observations,
-        closedAt: caseEntity.closingNote?.closingDate,
-        followUpPlans: caseEntity.followUpPlans?.map((plan) => ({
-          orientationAppointment: plan.orientationAppointment,
-          appointmentDate: plan.appointmentDate,
-        })),
-        createdById: caseEntity.createdById,
-        createdBy: caseEntity.createdBy ? {
-          id: caseEntity.createdBy.id,
-          firstName: caseEntity.createdBy.firstName,
-          secondName: caseEntity.createdBy.secondName,
-          firstLastName: caseEntity.createdBy.firstLastName,
-          secondLastName: caseEntity.createdBy.secondLastName,
-          email: caseEntity.createdBy.email,
-          status: caseEntity.createdBy.status,
-          roleId: caseEntity.createdBy.roleId,
-        } : null,
-        progressNotesCount: caseEntity.progressNotesCount ?? 0,
-        createdAt: caseEntity.createdAt,
-        updatedAt: caseEntity.updatedAt,
-        participant: {
-          id: caseEntity.participant.id,
-          fullName:
-            `${caseEntity.participant.firstName} ${caseEntity.participant.secondName || ''} ${caseEntity.participant.firstLastName} ${caseEntity.participant.secondLastName || ''}`.trim(),
-          documentNumber: caseEntity.participant.documentNumber,
-          email: caseEntity.participant.email,
-          phoneNumber: caseEntity.participant.phoneNumber,
-          city: caseEntity.participant.city,
-          state: caseEntity.participant.state,
-          countryId: caseEntity.participant.countryId,
-          country: caseEntity.participant.country ? {
-            id: caseEntity.participant.country.id,
-            name: caseEntity.participant.country.name,
-          } : null,
-        },
-      }));
+      .map((caseEntity) => this.mapCaseSummary(caseEntity));
 
     return {
       total: mappedCases.length,
       cases: mappedCases,
+    };
+  }
+
+  /**
+   * "Mis casos" paginado en el servidor. Alcance: ADMIN_COUNTRY ve los casos de
+   * su país; el resto, los casos de los que es responsable hoy. La búsqueda,
+   * el estado y el orden también se resuelven en SQL.
+   */
+  async findMyCasesPage(
+    currentUser: User,
+    opts: {
+      page?: number;
+      limit?: number;
+      search?: string;
+      status?: CaseStatus;
+      sort?: 'id' | 'participantName' | 'status' | 'createdAt';
+      order?: 'ASC' | 'DESC';
+    },
+  ) {
+    const page = opts.page && opts.page > 0 ? opts.page : 1;
+    const limit = Math.min(opts.limit && opts.limit > 0 ? opts.limit : 10, 100);
+    const order = opts.order === 'ASC' ? 'ASC' : 'DESC';
+
+    const query = this.caseRepository
+      .createQueryBuilder('case')
+      .innerJoinAndSelect('case.participant', 'participant')
+      .leftJoinAndSelect('participant.country', 'country')
+      .leftJoinAndSelect('case.createdBy', 'createdBy')
+      .leftJoinAndSelect('case.assignedTo', 'assignedTo')
+      .leftJoinAndSelect('case.closingNote', 'closingNote')
+      .leftJoinAndSelect('case.followUpPlans', 'followUpPlans')
+      .loadRelationCountAndMap('case.progressNotesCount', 'case.progressNotes');
+
+    const adminCountryId = getAdminCountryId(currentUser);
+    if (adminCountryId !== undefined) {
+      query.where('participant.countryId = :countryId', {
+        countryId: adminCountryId,
+      });
+    } else {
+      query.where(RESPONSIBLE_IS_USER, { userId: Number(currentUser.id) });
+    }
+
+    if (opts.status) {
+      query.andWhere('case.status = :status', { status: opts.status });
+    }
+    const term = opts.search?.trim();
+    if (term) {
+      const like = `%${term.replace(/[\\%_]/g, '\\$&')}%`;
+      query.andWhere(
+        `(participant.firstName LIKE :like OR participant.firstLastName LIKE :like
+          OR CONCAT_WS(' ', participant.firstName, participant.secondName, participant.firstLastName, participant.secondLastName) LIKE :like
+          OR CONCAT_WS(' ', participant.firstName, participant.firstLastName) LIKE :like
+          OR participant.documentNumber LIKE :like
+          OR case.caseNumber LIKE :like
+          OR case.consultationReason LIKE :like
+          OR CONCAT_WS(' ', createdBy.firstName, createdBy.firstLastName) LIKE :like
+          OR CAST(case.id AS CHAR) = :exact)`,
+        { like, exact: term.replace(/^#/, '') },
+      );
+    }
+
+    switch (opts.sort) {
+      case 'id':
+        query.orderBy('case.id', order);
+        break;
+      case 'participantName':
+        query
+          .orderBy('participant.firstName', order)
+          .addOrderBy('participant.firstLastName', order);
+        break;
+      case 'status':
+        query.orderBy('case.status', order);
+        break;
+      default:
+        query.orderBy('case.createdAt', order);
+    }
+    query.addOrderBy('case.id', 'DESC');
+
+    const [cases, total] = await query
+      .skip((page - 1) * limit)
+      .take(limit)
+      .getManyAndCount();
+
+    return {
+      cases: cases.map((caseEntity) => this.mapCaseSummary(caseEntity)),
+      total,
+      page,
+      limit,
+      totalPages: Math.ceil(total / limit) || 1,
+    };
+  }
+
+  private mapCaseSummary(caseEntity: Case) {
+    return {
+      id: caseEntity.id,
+      caseNumber: caseEntity.caseNumber,
+      caseType: caseEntity.caseType,
+      status: caseEntity.status,
+      consultationReason: caseEntity.consultationReason,
+      intervention: caseEntity.intervention,
+      referrals: caseEntity.referrals,
+      closingNote: caseEntity.closingNote?.observations,
+      closedAt: caseEntity.closingNote?.closingDate,
+      followUpPlans: caseEntity.followUpPlans?.map((plan) => ({
+        orientationAppointment: plan.orientationAppointment,
+        appointmentDate: plan.appointmentDate,
+      })),
+      createdById: caseEntity.createdById,
+      // Responsable actual (cambia al aprobar una transferencia)
+      assignedToId: caseEntity.assignedToId ?? caseEntity.createdById,
+      assignedTo: caseEntity.assignedTo
+        ? {
+            id: caseEntity.assignedTo.id,
+            firstName: caseEntity.assignedTo.firstName,
+            firstLastName: caseEntity.assignedTo.firstLastName,
+          }
+        : null,
+      createdBy: caseEntity.createdBy ? {
+        id: caseEntity.createdBy.id,
+        firstName: caseEntity.createdBy.firstName,
+        secondName: caseEntity.createdBy.secondName,
+        firstLastName: caseEntity.createdBy.firstLastName,
+        secondLastName: caseEntity.createdBy.secondLastName,
+        email: caseEntity.createdBy.email,
+        status: caseEntity.createdBy.status,
+        roleId: caseEntity.createdBy.roleId,
+      } : null,
+      progressNotesCount: caseEntity.progressNotesCount ?? 0,
+      createdAt: caseEntity.createdAt,
+      updatedAt: caseEntity.updatedAt,
+      participant: {
+        id: caseEntity.participant.id,
+        fullName:
+          `${caseEntity.participant.firstName} ${caseEntity.participant.secondName || ''} ${caseEntity.participant.firstLastName} ${caseEntity.participant.secondLastName || ''}`.trim(),
+        documentNumber: caseEntity.participant.documentNumber,
+        email: caseEntity.participant.email,
+        phoneNumber: caseEntity.participant.phoneNumber,
+        city: caseEntity.participant.city,
+        state: caseEntity.participant.state,
+        countryId: caseEntity.participant.countryId,
+        country: caseEntity.participant.country ? {
+          id: caseEntity.participant.country.id,
+          name: caseEntity.participant.country.name,
+        } : null,
+      },
     };
   }
 }
