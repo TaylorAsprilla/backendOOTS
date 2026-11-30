@@ -4,8 +4,14 @@ import {
   ForbiddenException,
   Injectable,
   NotFoundException,
+  Optional,
 } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
+import { NotificationsService } from '../notifications/notifications.service';
+import {
+  NotificationEntityType,
+  NotificationType,
+} from '../notifications/notification.enums';
 import { Repository } from 'typeorm';
 import { Case } from '../participants/entities/case.entity';
 import { ProgressNote } from '../participants/entities/progress-note.entity';
@@ -77,6 +83,7 @@ export class SupervisionService {
     private readonly transfers: Repository<CaseTransfer>,
     @InjectRepository(CaseAttachment)
     private readonly attachments: Repository<CaseAttachment>,
+    @Optional() private readonly notifications?: NotificationsService,
   ) {}
 
   /** Búsqueda de casos por número de expediente, nombre o documento del participante. */
@@ -278,7 +285,40 @@ export class SupervisionService {
     review.status = ReviewStatus.SIGNED;
     review.signedAt = new Date();
     await this.reviews.save(review);
+    await this.notifySigned(review, user.id);
     return await this.findOne(id, user);
+  }
+
+  /** Avisa a la persona supervisada (o al responsable del expediente) que la revisión quedó firmada. */
+  private async notifySigned(
+    review: SupervisionReview,
+    actorId: number,
+  ): Promise<void> {
+    if (!this.notifications) return;
+    let recipients: Array<number | null | undefined> = [review.superviseeId];
+    if (review.type === ReviewType.CASE_FILE && review.caseId) {
+      const caseEntity = await this.cases
+        .findOne({ where: { id: review.caseId } })
+        .catch(() => null);
+      recipients = [caseEntity?.assignedToId, caseEntity?.createdById];
+    }
+    await this.notifications.notify({
+      recipientIds: recipients,
+      actorId,
+      type: NotificationType.SUPERVISION,
+      title: 'Revisión de supervisión firmada',
+      message:
+        review.type === ReviewType.CASE_FILE
+          ? 'Se firmó una revisión de supervisión de un expediente que tienes a cargo.'
+          : 'Se firmó una revisión de supervisión de tu expediente de supervisado.',
+      entityType: NotificationEntityType.SUPERVISION_REVIEW,
+      entityId: review.id,
+      actionUrl:
+        review.type === ReviewType.CASE_FILE && review.caseId
+          ? `/cases/detail/${review.caseId}`
+          : '/cases/list',
+      eventKey: `supervision:${review.id}:signed`,
+    });
   }
 
   /**
