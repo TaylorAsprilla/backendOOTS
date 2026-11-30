@@ -28,6 +28,8 @@ import { CaseTransfer } from '../../cases/entities/case-transfer.entity';
 
 @Entity('cases')
 @Index('IDX_cases_status', ['status'])
+// Alcance por asignación (profesionales) en consultas de transferencias
+@Index('IDX_cases_assigned_to', ['assignedToId'])
 @Index('IDX_cases_participant_status', ['participantId', 'status'])
 export class Case {
   @PrimaryGeneratedColumn({ type: 'int', unsigned: true })

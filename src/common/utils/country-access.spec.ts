@@ -33,7 +33,32 @@ describe('Country access for ADMIN_COUNTRY', () => {
     },
   );
 
-  it.each([Role.ADMIN, Role.TRABAJO_SOCIAL, Role.USER, Role.SUPERVISOR])(
+  it.each([Role.SUPERVISOR, Role.COORDINADOR])(
+    'limits %s to the assigned country',
+    (role) => {
+      expect(countryScope(user(3, role))).toEqual({ countryId: 3 });
+      expect(() => assertCountryAccess(user(3, role), 3)).not.toThrow();
+      expect(() => assertCountryAccess(user(3, role), 1)).toThrow(
+        ForbiddenException,
+      );
+    },
+  );
+
+  it.each([Role.SUPERVISOR, Role.COORDINADOR])(
+    'denies %s without an assigned country',
+    (role) => {
+      expect(() => countryScope(user(undefined, role))).toThrow(
+        ForbiddenException,
+      );
+    },
+  );
+
+  it('does not turn SUPERVISOR into a country administrator', () => {
+    expect(getAdminCountryId(user(3, Role.SUPERVISOR))).toBeUndefined();
+    expect(getAdminCountryId(user(3, Role.COORDINADOR))).toBeUndefined();
+  });
+
+  it.each([Role.ADMIN, Role.TRABAJO_SOCIAL, Role.USER, Role.PSICOLOGO])(
     'preserves existing permissions for %s',
     (role) => {
       expect(countryScope(user(undefined, role))).toEqual({});

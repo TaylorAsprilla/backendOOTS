@@ -20,6 +20,8 @@ export enum TransferStatus {
 }
 
 @Entity('case_transfers')
+// Historial: filtro por estado + fecha de aprobación
+@Index('IDX_case_transfers_status_reviewed', ['status', 'reviewedAt'])
 @Index('IDX_case_transfers_case_id', ['caseId'])
 export class CaseTransfer {
   @PrimaryGeneratedColumn({ type: 'int', unsigned: true })

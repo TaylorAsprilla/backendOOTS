@@ -17,6 +17,7 @@ import {
   assertCountryAccess,
   countryScope,
   getAdminCountryId,
+  getScopedCountryId,
 } from '../common/utils/country-access';
 
 @Injectable()
@@ -201,7 +202,7 @@ export class UsersService {
   }
 
   async findAll(currentUser?: User): Promise<any[]> {
-    const countryId = getAdminCountryId(currentUser);
+    const countryId = getScopedCountryId(currentUser);
     const query = this.userRepository
       .createQueryBuilder('user')
       .leftJoinAndSelect('user.country', 'country')
@@ -275,7 +276,7 @@ export class UsersService {
   }
 
   async findOne(id: number, currentUser?: User): Promise<User> {
-    getAdminCountryId(currentUser);
+    getScopedCountryId(currentUser);
     const user = await this.userRepository.findOne({
       where: { id, status: UserStatus.ACTIVE },
     });
