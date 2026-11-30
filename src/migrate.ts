@@ -187,6 +187,30 @@ export async function runMigrations() {
       console.log('[migrate] · participants.assigned_to_id already exists, skipping');
     }
 
+    // ── 6c. Índices del Historial de Transferencias ──────────────────────
+    // Solo se agregan los que no existen ya (las FK de usuario ya tienen índice).
+    const ensureIndex = async (table: string, name: string, columns: string) => {
+      const [rows] = await connection.query<IndexRow[]>(
+        `SELECT INDEX_NAME FROM information_schema.STATISTICS
+         WHERE TABLE_SCHEMA = ? AND TABLE_NAME = ? AND INDEX_NAME = ? LIMIT 1`,
+        [process.env.DB_DATABASE, table, name],
+      );
+      if (rows.length === 0) {
+        await connection.query(`CREATE INDEX ${name} ON ${table} (${columns})`);
+        console.log(`[migrate] ✓ Added index ${name}`);
+      } else {
+        console.log(`[migrate] · index ${name} already exists, skipping`);
+      }
+    };
+    if (transferTable.length > 0) {
+      await ensureIndex(
+        'case_transfers',
+        'IDX_case_transfers_status_reviewed',
+        'status, reviewed_at',
+      );
+    }
+    await ensureIndex('cases', 'IDX_cases_assigned_to', 'assigned_to_id');
+
     // ── 7. case_attachments / case_attachment_events ─────────────────────
     await connection.query(
       `CREATE TABLE IF NOT EXISTS case_attachments (
