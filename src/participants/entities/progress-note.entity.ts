@@ -71,6 +71,15 @@ export class ProgressNote {
   @Column({ name: 'case_id', type: 'int', unsigned: true })
   caseId!: number;
 
+  /** Profesional que registró la nota (NULL en notas anteriores a este campo). */
+  @Column({
+    name: 'created_by_id',
+    type: 'int',
+    unsigned: true,
+    nullable: true,
+  })
+  createdById?: number | null;
+
   @CreateDateColumn({ name: 'created_at' })
   createdAt!: Date;
 

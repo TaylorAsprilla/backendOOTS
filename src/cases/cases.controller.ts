@@ -36,6 +36,7 @@ import {
   UpdateCaseStatusDto,
   SubmitTransferReportDto,
   TransferCaseDto,
+  CreateProgressNoteDto,
   ApproveTransferDto,
   RejectTransferDto,
   CaseResponseDto,
@@ -517,6 +518,9 @@ export class CasesController {
   }
 
   @Get(':id')
+  // El acceso lo decide el servicio: país para roles de país, y responsable o
+  // creador para psicólogo y orientador (antes este guard los bloqueaba).
+  @SetMetadata(SKIP_ROLE_COUNTRY_GUARD, true)
   @ApiOperation({
     summary: 'Obtener detalles completos de un caso médico',
     description:
@@ -762,6 +766,8 @@ export class CasesController {
   }
 
   @Get(':id/pdf')
+  // Autoriza el servicio (assertCanDownload): creador o responsable actual
+  @SetMetadata(SKIP_ROLE_COUNTRY_GUARD, true)
   @ApiOperation({
     summary: 'Descargar PDF completo del caso',
     description:
@@ -802,7 +808,26 @@ export class CasesController {
     res.end(pdfBuffer);
   }
 
+  @Post(':id/progress-notes')
+  @SetMetadata(SKIP_ROLE_COUNTRY_GUARD, true)
+  @ApiBearerAuth('access-token')
+  @ApiOperation({
+    summary: 'Registrar una nota de progreso (registro rápido)',
+    description:
+      'Agrega una sola nota sin reenviar el caso. Solo el profesional responsable del caso, con el caso abierto.',
+  })
+  @ApiBody({ type: CreateProgressNoteDto })
+  async addProgressNote(
+    @Param('id', ParseIntPipe) id: number,
+    @Body() dto: CreateProgressNoteDto,
+    @CurrentUser() currentUser: User,
+  ) {
+    return await this.casesService.addProgressNote(id, dto, currentUser);
+  }
+
   @Patch(':id')
+  // Solo el responsable del caso (o ADMIN_COUNTRY de su país): lo valida el servicio
+  @SetMetadata(SKIP_ROLE_COUNTRY_GUARD, true)
   @ApiOperation({
     summary: 'Actualizar datos de un caso',
     description: 'Actualiza los campos editables de un caso existente.',
@@ -822,7 +847,7 @@ export class CasesController {
   @ApiResponse({ status: 404, description: 'Caso no encontrado' })
   @ApiResponse({
     status: 403,
-    description: 'Solo el usuario que creó el caso puede editarlo.',
+    description: 'Solo el profesional responsable del caso puede editarlo.',
   })
   async updateCase(
     @Param('id', ParseIntPipe) id: number,
@@ -838,6 +863,7 @@ export class CasesController {
   }
 
   @Patch(':id/status')
+  @SetMetadata(SKIP_ROLE_COUNTRY_GUARD, true)
   @ApiOperation({
     summary: 'Cambiar estado de un caso médico',
     description:

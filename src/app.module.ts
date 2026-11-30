@@ -16,6 +16,7 @@ import { CaseAttachmentsModule } from './case-attachments/case-attachments.modul
 import { SupervisionModule } from './supervision/supervision.module';
 import { NotificationsModule } from './notifications/notifications.module';
 import { TransfersModule } from './transfers/transfers.module';
+import { MyWorkModule } from './my-work/my-work.module';
 import { ProfileAvatarModule } from './profile-avatar/profile-avatar.module';
 import { CatalogsModule } from './catalogs/catalogs.module';
 import { MailModule } from './mail/mail.module';
@@ -94,6 +95,7 @@ import configuration from './config/configuration';
     ProfileAvatarModule,
     NotificationsModule,
     TransfersModule,
+    MyWorkModule,
     CatalogsModule,
     MailModule,
     AcademicLevelsModule,

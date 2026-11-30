@@ -8,7 +8,7 @@ import { CaseStatus, Role } from '../common/enums';
 import { Participant } from '../participants/entities/participant.entity';
 import { Case } from '../participants/entities/case.entity';
 import { User } from '../users/entities/user.entity';
-import { CasesService } from './cases.service';
+import { CasesService, RESPONSIBLE_IS_USER } from './cases.service';
 import { TransferStatus } from './entities/case-transfer.entity';
 import { CaseDocumentHistoryService } from './case-document-history.service';
 
@@ -38,7 +38,7 @@ describe('CasesService edit access control and closing', () => {
     expect(result.cases.map((c) => c.createdById)).toEqual([7, 8]);
     expect(query.where).not.toHaveBeenCalled();
     await service.findCasesByUser(7, countryAdmin);
-    expect(query.where).toHaveBeenCalledWith('case.createdById = :userId', { userId: 7 });
+    expect(query.where).toHaveBeenCalledWith(RESPONSIBLE_IS_USER, { userId: 7 });
     await service.findAll(1, 50, countryAdmin);
     await service.findAllNoPagination(countryAdmin);
     expect(query.andWhere).toHaveBeenCalledTimes(4);
@@ -87,7 +87,7 @@ describe('CasesService edit access control and closing', () => {
       repository, {} as Repository<Participant>, {} as DataSource, {} as CaseDocumentHistoryService,
     );
     const result = await service.findCasesByUser(7);
-    expect(query.where).toHaveBeenCalledWith('case.createdById = :userId', { userId: 7 });
+    expect(query.where).toHaveBeenCalledWith(RESPONSIBLE_IS_USER, { userId: 7 });
     expect(result.cases[0]).toMatchObject({
       id: 36, progressNotesCount: 2, closingNote: 'Summary',
       participant: { city: 'Bogota' },
