@@ -72,6 +72,7 @@ export function buildTransferReportDoc(
       sectionTitle('APROBACIÓN'),
       dataTable([
         ['Solicitado por', fullUserName(transfer.transferredBy)],
+        ['Rol del solicitante', transfer.requestedByRole],
         ['Fecha de la solicitud', formatDate(transfer.createdAt)],
         ['Elaborado por (Trabajo Social)', fullUserName(author)],
         ['Fecha de elaboración', formatDate(authoredAt)],
@@ -85,6 +86,14 @@ export function buildTransferReportDoc(
                 fullUserName(transfer.reviewedBy),
               ],
               ['Fecha de la revisión', formatDate(transfer.reviewedAt)],
+              ...(transfer.selfApproved
+                ? ([
+                    [
+                      'Aprobación',
+                      'Aprobada por quien elaboró el informe (administración de país y responsable del caso)',
+                    ],
+                  ] as Array<[string, string | number | null | undefined]>)
+                : []),
               ['Observación', transfer.reviewNote],
             ] as Array<[string, string | number | null | undefined]>)
           : []),

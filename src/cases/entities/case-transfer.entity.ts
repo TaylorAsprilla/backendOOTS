@@ -130,8 +130,9 @@ export class CaseTransfer {
   reviewedAt?: Date | null;
 
   /**
-   * true cuando la misma persona solicitó/elaboró y aprobó la transferencia
-   * (excepción: ADMIN_COUNTRY que es el responsable del caso).
+   * true cuando quien aprobó es quien elaboró el informe (o quien solicitó, si
+   * no hay informe): no hubo segunda persona. Es la excepción del
+   * ADMIN_COUNTRY que es el responsable del caso.
    */
   @Column({ name: 'self_approved', type: 'tinyint', width: 1, default: 0 })
   selfApproved!: boolean;

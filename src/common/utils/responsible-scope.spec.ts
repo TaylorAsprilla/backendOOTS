@@ -103,7 +103,11 @@ describe('Alcance por país: participante y profesional a cargo', () => {
         expect(sql).toContain(
           'OR COALESCE(`case`.`assigned_to_id`, `case`.`created_by_id`) = ?',
         );
-        expect(params).toEqual([3, 3, 99]);
+        // Un caso transferido entre países sigue visible para origen y destino
+        expect(sql).toContain(
+          "scope_t.status = 'APPROVED' AND (scope_t.from_country_id = ? OR scope_t.to_country_id = ?)",
+        );
+        expect(params).toEqual([3, 3, 99, 3, 3]);
       });
 
       it('sin país asignado se deniega', () => {

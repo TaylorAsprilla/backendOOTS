@@ -1302,6 +1302,21 @@ export class CasesService {
         );
       }
 
+      // El destino se revalida: pudo desactivarse o perder el rol desde la solicitud
+      const toUser = await manager.findOne(User, {
+        where: { id: transfer.toUserId },
+      });
+      if (
+        !toUser ||
+        toUser.status !== UserStatus.ACTIVE ||
+        !toUser.role?.name ||
+        !CASE_ASSIGNABLE_ROLES.includes(toUser.role.name as Role)
+      ) {
+        throw new ConflictException(
+          'El profesional destino ya no está activo o no puede recibir casos; solicite una nueva transferencia',
+        );
+      }
+
       await manager.update(Case, caseId, { assignedToId: transfer.toUserId });
       // El participante pasa al nuevo profesional solo si este era su único
       // caso abierto; si tiene otros casos con otro profesional se queda donde
@@ -1427,12 +1442,12 @@ export class CasesService {
     transfer.reviewedById = reviewer.id;
     transfer.reviewedAt = new Date();
     transfer.reviewNote = reviewNote?.trim() || null;
-    // Trazabilidad: queda explícito cuando quien revisa solicitó o elaboró
-    // la transferencia (excepción de ADMIN_COUNTRY responsable).
+    // Trazabilidad: queda explícito cuando quien aprueba es quien elaboró el
+    // informe (o quien solicitó, si no hay informe), es decir, no hubo
+    // segunda persona. Cubre la excepción de ADMIN_COUNTRY responsable.
     transfer.selfApproved =
       status === TransferStatus.APPROVED &&
-      (reviewer.id === transfer.transferredById ||
-        reviewer.id === transfer.reportedById);
+      reviewer.id === (transfer.reportedById ?? transfer.transferredById);
     await manager.save(transfer);
     return await manager.findOneOrFail(CaseTransfer, {
       where: { id: transfer.id },

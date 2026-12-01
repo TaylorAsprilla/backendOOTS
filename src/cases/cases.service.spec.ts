@@ -280,7 +280,9 @@ describe('CasesService edit access control and closing', () => {
       const manager = {
         create: jest.fn((_target: unknown, values: unknown) => values),
         count: jest.fn().mockResolvedValue(pendingCount),
-        findOne: jest.fn().mockResolvedValue(transferRow),
+        findOne: jest.fn((target: unknown) =>
+          Promise.resolve(target === User ? toUser : transferRow),
+        ),
         findOneOrFail: jest.fn().mockResolvedValue({ ok: true }),
         save,
         update,
@@ -479,6 +481,46 @@ describe('CasesService edit access control and closing', () => {
       // Solo se reasigna el caso y el participante; nada más se modifica
       expect(update.mock.calls.map((c) => c[0])).toEqual([Case, Participant]);
       expect(remove).not.toHaveBeenCalled();
+    });
+
+    it('refuses to approve when the destination was deactivated after the request', async () => {
+      const { service, update } = makeTransfer(
+        3,
+        Role.PSICOLOGO,
+        pendingRow(),
+        0,
+        UserStatus.INACTIVE,
+      );
+      await expect(
+        service.approveTransfer(4, 9, supervisor),
+      ).rejects.toBeInstanceOf(ConflictException);
+      expect(update).not.toHaveBeenCalled();
+    });
+
+    it('rejects a DELETED destination when requesting', async () => {
+      const { service, save } = makeTransfer(
+        3,
+        Role.TRABAJO_SOCIAL,
+        undefined,
+        0,
+        UserStatus.DELETED,
+      );
+      await expect(
+        service.transferCase(4, report, 99, countryAdmin),
+      ).rejects.toBeInstanceOf(BadRequestException);
+      expect(save).not.toHaveBeenCalled();
+    });
+
+    it('does not flag a supervisor who requested but did not write the report', async () => {
+      const { service, save } = makeTransfer(3, Role.PSICOLOGO, {
+        ...pendingRow(),
+        transferredById: 20,
+        reportedById: 7,
+      });
+      await service.approveTransfer(4, 9, supervisor);
+      expect(save).toHaveBeenCalledWith(
+        expect.objectContaining({ selfApproved: false }),
+      );
     });
 
     it('keeps the participant when it still has other open cases', async () => {
