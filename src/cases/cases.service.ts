@@ -1218,6 +1218,9 @@ export class CasesService {
         fromUserId,
         toUserId: transferCaseDto.toProfessionalId,
         transferredById,
+        requestedByRole: currentUser?.role?.name ?? null,
+        fromCountryId: caseEntity.participant?.countryId ?? null,
+        toCountryId: toUser.countryId ?? null,
         reason: transferCaseDto.reason.trim(),
         status: TransferStatus.AWAITING_REPORT,
       });

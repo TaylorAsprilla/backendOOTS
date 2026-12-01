@@ -55,6 +55,18 @@ export class CaseTransfer {
   @JoinColumn({ name: 'transferred_by_id' })
   transferredBy!: User;
 
+  /** Rol con el que el solicitante pidió la transferencia (al momento de la solicitud). */
+  @Column({ name: 'requested_by_role', type: 'varchar', length: 40, nullable: true })
+  requestedByRole?: string | null;
+
+  /** País del caso (participante) al solicitar: origen de la transferencia. */
+  @Column({ name: 'from_country_id', type: 'int', unsigned: true, nullable: true })
+  fromCountryId?: number | null;
+
+  /** País del profesional destino al solicitar. No limita la selección. */
+  @Column({ name: 'to_country_id', type: 'int', unsigned: true, nullable: true })
+  toCountryId?: number | null;
+
   /** Motivo de la transferencia (campo del Informe de transferencia). */
   @Column({ name: 'reason', type: 'text', nullable: true })
   reason?: string;

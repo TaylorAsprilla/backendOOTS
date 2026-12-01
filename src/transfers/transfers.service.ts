@@ -271,6 +271,10 @@ export class TransfersService {
       .addSelect('t.recommendations', 'recommendations')
       .addSelect('t.reportedAt', 'reportedAt')
       .addSelect('t.reviewNote', 'reviewNote')
+      .addSelect('t.selfApproved', 'selfApproved')
+      .addSelect('t.requestedByRole', 'requestedByRole')
+      .addSelect('t.fromCountryId', 'fromCountryId')
+      .addSelect('t.toCountryId', 'toCountryId')
       .andWhere('t.id = :id', { id })
       .getRawOne<Raw>();
     if (!row) throw new NotFoundException(`Transferencia ${id} no encontrada`);
@@ -285,6 +289,10 @@ export class TransfersService {
         recommendations: row.recommendations ?? null,
         reportedAt: row.reportedAt ?? null,
         reviewNote: row.reviewNote ?? null,
+        selfApproved: !!Number(row.selfApproved),
+        requestedByRole: row.requestedByRole ?? null,
+        fromCountryId: row.fromCountryId ?? null,
+        toCountryId: row.toCountryId ?? null,
       },
       timeline,
     };
