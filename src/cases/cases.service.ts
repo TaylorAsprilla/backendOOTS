@@ -1385,7 +1385,19 @@ export class CasesService {
       TransferStatus.PENDING,
     ]);
     const authorId = transfer.reportedById ?? transfer.transferredById;
-    if (authorId === reviewer.id && reviewer.role?.name !== Role.ADMIN) {
+    // Excepción: un ADMIN_COUNTRY que es el responsable actual del caso
+    // (from_user) actúa como autoridad del país y como responsable operativo,
+    // así que puede aprobar su propia solicitud. No aplica a TRABAJO_SOCIAL
+    // ni a otro ADMIN_COUNTRY que no sea el responsable.
+    const isCountryAdminResponsible =
+      reviewer.role?.name === Role.ADMIN_COUNTRY &&
+      !!transfer.fromUserId &&
+      transfer.fromUserId === reviewer.id;
+    if (
+      authorId === reviewer.id &&
+      reviewer.role?.name !== Role.ADMIN &&
+      !isCountryAdminResponsible
+    ) {
       throw new ForbiddenException(
         'El informe debe ser aprobado por una persona distinta a quien lo elaboró',
       );
@@ -1404,6 +1416,12 @@ export class CasesService {
     transfer.reviewedById = reviewer.id;
     transfer.reviewedAt = new Date();
     transfer.reviewNote = reviewNote?.trim() || null;
+    // Trazabilidad: queda explícito cuando quien revisa solicitó o elaboró
+    // la transferencia (excepción de ADMIN_COUNTRY responsable).
+    transfer.selfApproved =
+      status === TransferStatus.APPROVED &&
+      (reviewer.id === transfer.transferredById ||
+        reviewer.id === transfer.reportedById);
     await manager.save(transfer);
     return await manager.findOneOrFail(CaseTransfer, {
       where: { id: transfer.id },

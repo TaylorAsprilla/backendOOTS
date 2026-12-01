@@ -165,6 +165,22 @@ export async function runMigrations() {
       } else {
         console.log('[migrate] · case_transfers reported_by columns already exist, skipping');
       }
+
+      // Marca de autoaprobación (ADMIN_COUNTRY responsable del caso)
+      const [selfApprovedRows] = await connection.query<ColumnRow[]>(
+        `SELECT COLUMN_NAME FROM information_schema.COLUMNS
+         WHERE TABLE_SCHEMA = ? AND TABLE_NAME = 'case_transfers' AND COLUMN_NAME = 'self_approved'`,
+        [process.env.DB_DATABASE],
+      );
+      if (selfApprovedRows.length === 0) {
+        await connection.query(
+          `ALTER TABLE case_transfers
+             ADD COLUMN self_approved TINYINT(1) NOT NULL DEFAULT 0`,
+        );
+        console.log('[migrate] ✓ Added case_transfers.self_approved');
+      } else {
+        console.log('[migrate] · case_transfers.self_approved already exists, skipping');
+      }
     }
 
     // ── 6b. participants.assigned_to_id: responsable actual ───────────────

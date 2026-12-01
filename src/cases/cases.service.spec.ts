@@ -466,6 +466,72 @@ describe('CasesService edit access control and closing', () => {
       expect(update).not.toHaveBeenCalled();
     });
 
+    describe('ADMIN_COUNTRY that is also the responsible professional', () => {
+      // El ADMIN_COUNTRY (id 7) es el responsable del caso y quien elaboró el informe
+      const ownAdmin = Object.assign(new User(), {
+        id: 7,
+        countryId: 3,
+        role: { name: Role.ADMIN_COUNTRY },
+      });
+      const selfRow = () => ({
+        ...pendingRow(),
+        transferredById: 7,
+        reportedById: 7,
+      });
+
+      it('can approve its own transfer and records it as self-approved', async () => {
+        const { service, save, update } = makeTransfer(
+          3,
+          Role.PSICOLOGO,
+          selfRow(),
+        );
+        await service.approveTransfer(4, 9, ownAdmin, 'Ok');
+        expect(update).toHaveBeenCalledWith(Case, 4, { assignedToId: 50 });
+        expect(save).toHaveBeenCalledWith(
+          expect.objectContaining({
+            status: TransferStatus.APPROVED,
+            reviewedById: 7,
+            selfApproved: true,
+          }),
+        );
+      });
+
+      it('does not extend the exception to TRABAJO_SOCIAL', async () => {
+        const { service, update } = makeTransfer(
+          3,
+          Role.PSICOLOGO,
+          selfRow(),
+        );
+        await expect(
+          service.approveTransfer(4, 9, assignee),
+        ).rejects.toBeInstanceOf(ForbiddenException);
+        expect(update).not.toHaveBeenCalled();
+      });
+
+      it('does not let a country admin approve a report it wrote without holding the case', async () => {
+        const { service, update } = makeTransfer(3, Role.PSICOLOGO, {
+          ...pendingRow(),
+          reportedById: 99,
+        });
+        await expect(
+          service.approveTransfer(4, 9, countryAdmin),
+        ).rejects.toBeInstanceOf(ForbiddenException);
+        expect(update).not.toHaveBeenCalled();
+      });
+
+      it('marks a supervisor approval as not self-approved', async () => {
+        const { service, save } = makeTransfer(
+          3,
+          Role.PSICOLOGO,
+          pendingRow(),
+        );
+        await service.approveTransfer(4, 9, supervisor);
+        expect(save).toHaveBeenCalledWith(
+          expect.objectContaining({ selfApproved: false }),
+        );
+      });
+    });
+
     it('keeps the case with its professional when the report is rejected', async () => {
       const { service, save, update } = makeTransfer(
         3,
