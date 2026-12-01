@@ -4,7 +4,7 @@ import {
   ForbiddenException,
 } from '@nestjs/common';
 import { DataSource, EntityManager, Repository } from 'typeorm';
-import { CaseStatus, Role } from '../common/enums';
+import { CaseStatus, Role, UserStatus } from '../common/enums';
 import { Participant } from '../participants/entities/participant.entity';
 import { Case } from '../participants/entities/case.entity';
 import { User } from '../users/entities/user.entity';
@@ -252,6 +252,7 @@ describe('CasesService edit access control and closing', () => {
       roleName: Role,
       transferRow?: Record<string, unknown>,
       pendingCount = 0,
+      toStatus: UserStatus = UserStatus.ACTIVE,
     ) => {
       const entity = Object.assign(new Case(), {
         id: 4,
@@ -267,7 +268,12 @@ describe('CasesService edit access control and closing', () => {
         responsibleId: 7,
         responsibleCountryId: caseCountryId,
       };
-      const toUser = { id: 50, countryId: 1, role: { name: roleName } };
+      const toUser = {
+        id: 50,
+        countryId: 1,
+        status: toStatus,
+        role: { name: roleName },
+      };
       const save = jest.fn((value: unknown) => Promise.resolve(value));
       const update = jest.fn();
       const manager = {
@@ -403,6 +409,25 @@ describe('CasesService edit access control and closing', () => {
         service.transferCase(4, report, 99, countryAdmin),
       ).rejects.toBeInstanceOf(ForbiddenException);
       expect(save).not.toHaveBeenCalled();
+    });
+
+    it('rejects inactive destinations but accepts one from another country', async () => {
+      const inactive = makeTransfer(
+        3,
+        Role.TRABAJO_SOCIAL,
+        undefined,
+        0,
+        UserStatus.INACTIVE,
+      );
+      await expect(
+        inactive.service.transferCase(4, report, 99, countryAdmin),
+      ).rejects.toBeInstanceOf(BadRequestException);
+      expect(inactive.save).not.toHaveBeenCalled();
+
+      // El destino (país 1) es de otro país que el caso (país 3)
+      const active = makeTransfer(3, Role.TRABAJO_SOCIAL);
+      await active.service.transferCase(4, report, 99, countryAdmin);
+      expect(active.save).toHaveBeenCalled();
     });
 
     it('rejects destinations whose role cannot receive cases', async () => {

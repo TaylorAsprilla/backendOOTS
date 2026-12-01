@@ -47,6 +47,7 @@ import {
   CaseStatus,
   CaseType,
   Role,
+  UserStatus,
 } from '../common/enums';
 import { CaseDocumentHistoryService } from './case-document-history.service';
 import {
@@ -1175,6 +1176,13 @@ export class CasesService {
     ) {
       throw new BadRequestException(
         'El profesional destino no tiene un rol válido para recibir casos',
+      );
+    }
+
+    // El país del destino no limita la selección, pero debe estar activo
+    if (toUser.status !== UserStatus.ACTIVE) {
+      throw new BadRequestException(
+        'El profesional destino no está activo y no puede recibir casos',
       );
     }
 
