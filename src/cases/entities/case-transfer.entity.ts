@@ -117,6 +117,13 @@ export class CaseTransfer {
   @Column({ name: 'reviewed_at', type: 'datetime', nullable: true })
   reviewedAt?: Date | null;
 
+  /**
+   * true cuando la misma persona solicitó/elaboró y aprobó la transferencia
+   * (excepción: ADMIN_COUNTRY que es el responsable del caso).
+   */
+  @Column({ name: 'self_approved', type: 'tinyint', width: 1, default: 0 })
+  selfApproved!: boolean;
+
   /** Observación de quien aprueba o rechaza (obligatoria al rechazar). */
   @Column({ name: 'review_note', type: 'text', nullable: true })
   reviewNote?: string | null;
