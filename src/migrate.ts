@@ -181,6 +181,24 @@ export async function runMigrations() {
       } else {
         console.log('[migrate] · case_transfers.self_approved already exists, skipping');
       }
+
+      // Trazabilidad: rol del solicitante y países de origen/destino
+      const [roleColRows] = await connection.query<ColumnRow[]>(
+        `SELECT COLUMN_NAME FROM information_schema.COLUMNS
+         WHERE TABLE_SCHEMA = ? AND TABLE_NAME = 'case_transfers' AND COLUMN_NAME = 'requested_by_role'`,
+        [process.env.DB_DATABASE],
+      );
+      if (roleColRows.length === 0) {
+        await connection.query(
+          `ALTER TABLE case_transfers
+             ADD COLUMN requested_by_role VARCHAR(40) NULL,
+             ADD COLUMN from_country_id INT UNSIGNED NULL,
+             ADD COLUMN to_country_id INT UNSIGNED NULL`,
+        );
+        console.log('[migrate] ✓ Added case_transfers requester role and country columns');
+      } else {
+        console.log('[migrate] · case_transfers requester role columns already exist, skipping');
+      }
     }
 
     // ── 6b. participants.assigned_to_id: responsable actual ───────────────

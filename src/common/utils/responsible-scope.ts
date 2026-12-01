@@ -22,6 +22,9 @@ import { getScopedCountryId } from './country-access';
  * usuario sin país) queda fuera del alcance de todos los roles de país: solo
  * lo ve ADMIN. ADMIN y los roles sin alcance por país no se ven afectados.
  *
+ * Excepción 2: un caso con una transferencia aprobada entre países sigue
+ * siendo visible para los roles de país del país de origen y del de destino.
+ *
  * Excepción: lo que el propio usuario tiene a cargo siempre es visible para
  * él, aunque el participante sea de otro país (si no, un caso recibido por
  * transferencia desde otro país quedaría inaccesible para su responsable).
@@ -29,6 +32,14 @@ import { getScopedCountryId } from './country-access';
 
 const PARAM = 'scopeCountryId';
 const USER_PARAM = 'scopeUserId';
+
+/**
+ * SQL: el caso `alias` tuvo una transferencia aprobada cuyo país de origen o
+ * destino es `:scopeCountryId`. Así, tras una transferencia entre países, los
+ * roles de país de ambos lados siguen viendo el caso (y su historial).
+ */
+export const caseTransferredThroughCountry = (alias: string): string =>
+  `EXISTS (SELECT 1 FROM case_transfers scope_t WHERE scope_t.case_id = ${alias}.id AND scope_t.status = 'APPROVED' AND (scope_t.from_country_id = :${PARAM} OR scope_t.to_country_id = :${PARAM}))`;
 
 /** SQL: el responsable del participante `alias` es del país `:scopeCountryId`. */
 export const participantResponsibleInCountry = (alias: string): string =>
@@ -67,7 +78,8 @@ export function applyCaseCountryScope<T extends ObjectLiteral>(
   if (countryId === undefined) return qb;
   return qb.andWhere(
     `((${participantAlias}.countryId = :${PARAM} AND ${caseResponsibleInCountry(caseAlias)})
-      OR COALESCE(${caseAlias}.assignedToId, ${caseAlias}.createdById) = :${USER_PARAM})`,
+      OR COALESCE(${caseAlias}.assignedToId, ${caseAlias}.createdById) = :${USER_PARAM}
+      OR ${caseTransferredThroughCountry(caseAlias)})`,
     { [PARAM]: countryId, [USER_PARAM]: Number(user?.id) },
   );
 }

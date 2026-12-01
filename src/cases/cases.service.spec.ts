@@ -4,7 +4,7 @@ import {
   ForbiddenException,
 } from '@nestjs/common';
 import { DataSource, EntityManager, Repository } from 'typeorm';
-import { CaseStatus, Role } from '../common/enums';
+import { CaseStatus, Role, UserStatus } from '../common/enums';
 import { Participant } from '../participants/entities/participant.entity';
 import { Case } from '../participants/entities/case.entity';
 import { User } from '../users/entities/user.entity';
@@ -252,6 +252,7 @@ describe('CasesService edit access control and closing', () => {
       roleName: Role,
       transferRow?: Record<string, unknown>,
       pendingCount = 0,
+      toStatus: UserStatus = UserStatus.ACTIVE,
     ) => {
       const entity = Object.assign(new Case(), {
         id: 4,
@@ -267,16 +268,26 @@ describe('CasesService edit access control and closing', () => {
         responsibleId: 7,
         responsibleCountryId: caseCountryId,
       };
-      const toUser = { id: 50, countryId: 1, role: { name: roleName } };
+      const toUser = {
+        id: 50,
+        countryId: 1,
+        status: toStatus,
+        role: { name: roleName },
+      };
       const save = jest.fn((value: unknown) => Promise.resolve(value));
       const update = jest.fn();
+      const remove = jest.fn();
       const manager = {
         create: jest.fn((_target: unknown, values: unknown) => values),
         count: jest.fn().mockResolvedValue(pendingCount),
-        findOne: jest.fn().mockResolvedValue(transferRow),
+        findOne: jest.fn((target: unknown) =>
+          Promise.resolve(target === User ? toUser : transferRow),
+        ),
         findOneOrFail: jest.fn().mockResolvedValue({ ok: true }),
         save,
         update,
+        remove,
+        delete: remove,
       } as unknown as EntityManager;
       const dataSource = {
         getRepository: jest
@@ -298,7 +309,7 @@ describe('CasesService edit access control and closing', () => {
         dataSource,
         history,
       );
-      return { service, save, update };
+      return { service, save, update, remove };
     };
 
     const pendingRow = () => ({
@@ -323,6 +334,9 @@ describe('CasesService edit access control and closing', () => {
           fromUserId: 7,
           toUserId: 50,
           transferredById: 99,
+          requestedByRole: Role.ADMIN_COUNTRY,
+          fromCountryId: 3,
+          toCountryId: 1,
           reason: 'Traslado',
           status: TransferStatus.AWAITING_REPORT,
         }),
@@ -405,6 +419,25 @@ describe('CasesService edit access control and closing', () => {
       expect(save).not.toHaveBeenCalled();
     });
 
+    it('rejects inactive destinations but accepts one from another country', async () => {
+      const inactive = makeTransfer(
+        3,
+        Role.TRABAJO_SOCIAL,
+        undefined,
+        0,
+        UserStatus.INACTIVE,
+      );
+      await expect(
+        inactive.service.transferCase(4, report, 99, countryAdmin),
+      ).rejects.toBeInstanceOf(BadRequestException);
+      expect(inactive.save).not.toHaveBeenCalled();
+
+      // El destino (país 1) es de otro país que el caso (país 3)
+      const active = makeTransfer(3, Role.TRABAJO_SOCIAL);
+      await active.service.transferCase(4, report, 99, countryAdmin);
+      expect(active.save).toHaveBeenCalled();
+    });
+
     it('rejects destinations whose role cannot receive cases', async () => {
       const { service, save } = makeTransfer(3, Role.ADMIN);
       await expect(
@@ -435,6 +468,58 @@ describe('CasesService edit access control and closing', () => {
           status: TransferStatus.APPROVED,
           reviewedById: 20,
         }),
+      );
+    });
+
+    it('only changes the assignee on approval and keeps history and registrant', async () => {
+      const { service, update, remove } = makeTransfer(
+        3,
+        Role.PSICOLOGO,
+        pendingRow(),
+      );
+      await service.approveTransfer(4, 9, supervisor);
+      // Solo se reasigna el caso y el participante; nada más se modifica
+      expect(update.mock.calls.map((c) => c[0])).toEqual([Case, Participant]);
+      expect(remove).not.toHaveBeenCalled();
+    });
+
+    it('refuses to approve when the destination was deactivated after the request', async () => {
+      const { service, update } = makeTransfer(
+        3,
+        Role.PSICOLOGO,
+        pendingRow(),
+        0,
+        UserStatus.INACTIVE,
+      );
+      await expect(
+        service.approveTransfer(4, 9, supervisor),
+      ).rejects.toBeInstanceOf(ConflictException);
+      expect(update).not.toHaveBeenCalled();
+    });
+
+    it('rejects a DELETED destination when requesting', async () => {
+      const { service, save } = makeTransfer(
+        3,
+        Role.TRABAJO_SOCIAL,
+        undefined,
+        0,
+        UserStatus.DELETED,
+      );
+      await expect(
+        service.transferCase(4, report, 99, countryAdmin),
+      ).rejects.toBeInstanceOf(BadRequestException);
+      expect(save).not.toHaveBeenCalled();
+    });
+
+    it('does not flag a supervisor who requested but did not write the report', async () => {
+      const { service, save } = makeTransfer(3, Role.PSICOLOGO, {
+        ...pendingRow(),
+        transferredById: 20,
+        reportedById: 7,
+      });
+      await service.approveTransfer(4, 9, supervisor);
+      expect(save).toHaveBeenCalledWith(
+        expect.objectContaining({ selfApproved: false }),
       );
     });
 

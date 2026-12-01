@@ -8,6 +8,7 @@ import { Case } from '../participants/entities/case.entity';
 import { Role } from '../common/enums/role.enum';
 import { getScopedCountryId } from '../common/utils/country-access';
 import { applyCaseCountryScope } from '../common/utils/responsible-scope';
+import { Country } from '../catalogs/entities/country.entity';
 import { User } from '../users/entities/user.entity';
 import { ListTransfersDto, TransferSummaryDto } from './dto/list-transfers.dto';
 
@@ -262,6 +263,24 @@ export class TransfersService {
     return { previousResponsible, newResponsible, requestedBy };
   }
 
+  /** Resuelve nombres de país; devuelve una función id → nombre (o null). */
+  private async countryNames(
+    ids: unknown[],
+  ): Promise<(id: unknown) => string | null> {
+    const unique = [
+      ...new Set(ids.filter((v) => v != null).map((v) => Number(v))),
+    ];
+    const rows = unique.length
+      ? await this.dataSource
+          .getRepository(Country)
+          .createQueryBuilder('co')
+          .where('co.id IN (:...ids)', { ids: unique })
+          .getMany()
+      : [];
+    const byId = new Map(rows.map((c) => [c.id, c.name]));
+    return (id) => (id == null ? null : (byId.get(Number(id)) ?? null));
+  }
+
   /** Detalle de una transferencia dentro del alcance; fuera de él es 404. */
   async findOne(id: number, user: User) {
     const row = await this.listColumns(this.baseQuery(user))
@@ -271,11 +290,19 @@ export class TransfersService {
       .addSelect('t.recommendations', 'recommendations')
       .addSelect('t.reportedAt', 'reportedAt')
       .addSelect('t.reviewNote', 'reviewNote')
+      .addSelect('t.selfApproved', 'selfApproved')
+      .addSelect('t.requestedByRole', 'requestedByRole')
+      .addSelect('t.fromCountryId', 'fromCountryId')
+      .addSelect('t.toCountryId', 'toCountryId')
       .andWhere('t.id = :id', { id })
       .getRawOne<Raw>();
     if (!row) throw new NotFoundException(`Transferencia ${id} no encontrada`);
 
     const timeline = await this.timeline('CASE', Number(row.caseId), user);
+    const countryName = await this.countryNames([
+      row.fromCountryId,
+      row.toCountryId,
+    ]);
     return {
       ...this.toListItem(row),
       report: {
@@ -285,6 +312,12 @@ export class TransfersService {
         recommendations: row.recommendations ?? null,
         reportedAt: row.reportedAt ?? null,
         reviewNote: row.reviewNote ?? null,
+        selfApproved: !!Number(row.selfApproved),
+        requestedByRole: row.requestedByRole ?? null,
+        fromCountryId: row.fromCountryId ?? null,
+        toCountryId: row.toCountryId ?? null,
+        fromCountryName: countryName(row.fromCountryId),
+        toCountryName: countryName(row.toCountryId),
       },
       timeline,
     };

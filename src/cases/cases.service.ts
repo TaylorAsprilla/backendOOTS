@@ -47,6 +47,7 @@ import {
   CaseStatus,
   CaseType,
   Role,
+  UserStatus,
 } from '../common/enums';
 import { CaseDocumentHistoryService } from './case-document-history.service';
 import {
@@ -1178,6 +1179,13 @@ export class CasesService {
       );
     }
 
+    // El país del destino no limita la selección, pero debe estar activo
+    if (toUser.status !== UserStatus.ACTIVE) {
+      throw new BadRequestException(
+        'El profesional destino no está activo y no puede recibir casos',
+      );
+    }
+
     const fromUserId = caseEntity.assignedToId ?? caseEntity.createdById;
 
     if (fromUserId === transferCaseDto.toProfessionalId) {
@@ -1210,6 +1218,9 @@ export class CasesService {
         fromUserId,
         toUserId: transferCaseDto.toProfessionalId,
         transferredById,
+        requestedByRole: currentUser?.role?.name ?? null,
+        fromCountryId: caseEntity.participant?.countryId ?? null,
+        toCountryId: toUser.countryId ?? null,
         reason: transferCaseDto.reason.trim(),
         status: TransferStatus.AWAITING_REPORT,
       });
@@ -1288,6 +1299,21 @@ export class CasesService {
       if (transfer.fromUserId && currentAssignee !== transfer.fromUserId) {
         throw new ConflictException(
           'El caso cambió de profesional después de crear este informe; cree uno nuevo',
+        );
+      }
+
+      // El destino se revalida: pudo desactivarse o perder el rol desde la solicitud
+      const toUser = await manager.findOne(User, {
+        where: { id: transfer.toUserId },
+      });
+      if (
+        !toUser ||
+        toUser.status !== UserStatus.ACTIVE ||
+        !toUser.role?.name ||
+        !CASE_ASSIGNABLE_ROLES.includes(toUser.role.name as Role)
+      ) {
+        throw new ConflictException(
+          'El profesional destino ya no está activo o no puede recibir casos; solicite una nueva transferencia',
         );
       }
 
@@ -1416,12 +1442,12 @@ export class CasesService {
     transfer.reviewedById = reviewer.id;
     transfer.reviewedAt = new Date();
     transfer.reviewNote = reviewNote?.trim() || null;
-    // Trazabilidad: queda explícito cuando quien revisa solicitó o elaboró
-    // la transferencia (excepción de ADMIN_COUNTRY responsable).
+    // Trazabilidad: queda explícito cuando quien aprueba es quien elaboró el
+    // informe (o quien solicitó, si no hay informe), es decir, no hubo
+    // segunda persona. Cubre la excepción de ADMIN_COUNTRY responsable.
     transfer.selfApproved =
       status === TransferStatus.APPROVED &&
-      (reviewer.id === transfer.transferredById ||
-        reviewer.id === transfer.reportedById);
+      reviewer.id === (transfer.reportedById ?? transfer.transferredById);
     await manager.save(transfer);
     return await manager.findOneOrFail(CaseTransfer, {
       where: { id: transfer.id },
