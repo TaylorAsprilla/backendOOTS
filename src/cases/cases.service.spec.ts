@@ -276,6 +276,7 @@ describe('CasesService edit access control and closing', () => {
       };
       const save = jest.fn((value: unknown) => Promise.resolve(value));
       const update = jest.fn();
+      const remove = jest.fn();
       const manager = {
         create: jest.fn((_target: unknown, values: unknown) => values),
         count: jest.fn().mockResolvedValue(pendingCount),
@@ -283,6 +284,8 @@ describe('CasesService edit access control and closing', () => {
         findOneOrFail: jest.fn().mockResolvedValue({ ok: true }),
         save,
         update,
+        remove,
+        delete: remove,
       } as unknown as EntityManager;
       const dataSource = {
         getRepository: jest
@@ -304,7 +307,7 @@ describe('CasesService edit access control and closing', () => {
         dataSource,
         history,
       );
-      return { service, save, update };
+      return { service, save, update, remove };
     };
 
     const pendingRow = () => ({
@@ -464,6 +467,18 @@ describe('CasesService edit access control and closing', () => {
           reviewedById: 20,
         }),
       );
+    });
+
+    it('only changes the assignee on approval and keeps history and registrant', async () => {
+      const { service, update, remove } = makeTransfer(
+        3,
+        Role.PSICOLOGO,
+        pendingRow(),
+      );
+      await service.approveTransfer(4, 9, supervisor);
+      // Solo se reasigna el caso y el participante; nada más se modifica
+      expect(update.mock.calls.map((c) => c[0])).toEqual([Case, Participant]);
+      expect(remove).not.toHaveBeenCalled();
     });
 
     it('keeps the participant when it still has other open cases', async () => {
