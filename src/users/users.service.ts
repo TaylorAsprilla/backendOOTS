@@ -454,6 +454,7 @@ export class UsersService {
   async adminResetPassword(
     id: number,
     newPassword: string,
+    currentUser?: User,
   ): Promise<{ message: string }> {
     const user = await this.userRepository.findOne({
       where: { id, status: UserStatus.ACTIVE },
@@ -461,6 +462,20 @@ export class UsersService {
 
     if (!user) {
       throw new NotFoundException(`User with ID ${id} not found`);
+    }
+
+    // ADMIN_COUNTRY: solo usuarios de su país y nunca cuentas administradoras
+    // (evita tomar control de otro administrador).
+    if (getAdminCountryId(currentUser) !== undefined) {
+      assertCountryAccess(currentUser, user.countryId);
+      if (
+        user.role?.name === Role.ADMIN ||
+        user.role?.name === Role.ADMIN_COUNTRY
+      ) {
+        throw new ForbiddenException(
+          'No puede restablecer la contraseña de un administrador',
+        );
+      }
     }
 
     user.password = newPassword;
