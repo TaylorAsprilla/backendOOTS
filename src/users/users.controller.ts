@@ -192,16 +192,23 @@ export class UsersController {
 
   @Post(':id/reset-password')
   @UseGuards(JwtAuthGuard, RolesGuard)
-  @Roles(Role.ADMIN)
+  @Roles(Role.ADMIN, Role.ADMIN_COUNTRY)
   @ApiBearerAuth()
-  @ApiOperation({ summary: 'Restablecer contraseña de usuario (solo ADMIN)' })
+  @ApiOperation({
+    summary:
+      'Restablecer contraseña de usuario (ADMIN; ADMIN_COUNTRY solo usuarios de su país y no administradores)',
+  })
   @ApiResponse({
     status: 201,
     description: 'Contraseña restablecida y enviada al correo del usuario',
     schema: { example: { message: 'Contraseña restablecida exitosamente' } },
   })
   @ApiResponse({ status: 404, description: 'Usuario no encontrado' })
-  resetPassword(@Param('id') id: string, @Body() dto: AdminResetPasswordDto) {
-    return this.usersService.adminResetPassword(+id, dto.newPassword);
+  resetPassword(
+    @Param('id') id: string,
+    @Body() dto: AdminResetPasswordDto,
+    @CurrentUser() user: User,
+  ) {
+    return this.usersService.adminResetPassword(+id, dto.newPassword, user);
   }
 }
