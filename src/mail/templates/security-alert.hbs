@@ -1,0 +1,23 @@
+{{> email-head title="Alerta de seguridad" subtitle="Nuevo inicio de sesión detectado" headerColor="#f1556c" preheader="Detectamos un inicio de sesión desde una ubicación nueva."}}
+<h2 style="margin:0 0 12px;font-size:20px;font-weight:700;color:#323a46;">Hola {{nombre}},</h2>
+<p style="margin:0 0 20px;">Se detectó un inicio de sesión en tu cuenta desde una <strong style="color:#323a46;">ubicación nueva</strong>:</p>
+
+<table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" style="margin:0 0 20px;border:1px solid #eef0f3;border-radius:6px;font-size:14px;">
+  <tr style="background-color:#fafbfc;"><td style="padding:10px 14px;color:#98a6ad;width:38%;">Ubicación</td><td style="padding:10px 14px;color:#323a46;font-weight:700;">{{location}}</td></tr>
+  <tr><td style="padding:10px 14px;color:#98a6ad;">Dirección IP</td><td style="padding:10px 14px;color:#323a46;">{{ip}}</td></tr>
+  <tr style="background-color:#fafbfc;"><td style="padding:10px 14px;color:#98a6ad;">Dispositivo</td><td style="padding:10px 14px;color:#323a46;">{{device}}</td></tr>
+  <tr><td style="padding:10px 14px;color:#98a6ad;">Navegador</td><td style="padding:10px 14px;color:#323a46;">{{browser}}</td></tr>
+  <tr style="background-color:#fafbfc;"><td style="padding:10px 14px;color:#98a6ad;">Sistema</td><td style="padding:10px 14px;color:#323a46;">{{os}}</td></tr>
+  <tr><td style="padding:10px 14px;color:#98a6ad;">Fecha y hora</td><td style="padding:10px 14px;color:#323a46;">{{date}}</td></tr>
+  <tr style="background-color:#fafbfc;"><td style="padding:10px 14px;color:#98a6ad;">Nivel de riesgo</td><td style="padding:10px 14px;font-weight:700;color:{{riskColor}};">{{riskLabel}}</td></tr>
+</table>
+
+<p style="margin:0 0 16px;">¿No fuiste tú? Cambia tu contraseña de inmediato:</p>
+<table role="presentation" cellpadding="0" cellspacing="0" border="0" align="center" style="margin:0 auto 28px;">
+  <tr>
+    <td align="center" bgcolor="#f1556c" style="background-color:#f1556c;border-radius:6px;">
+      <a href="{{changePasswordUrl}}" style="display:inline-block;padding:13px 32px;font-size:15px;font-weight:700;color:#ffffff;text-decoration:none;">Cambiar contraseña</a>
+    </td>
+  </tr>
+</table>
+{{> email-foot}}

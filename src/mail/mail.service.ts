@@ -29,15 +29,6 @@ export class MailService {
     try {
       const appUrl =
         this.configService.get<string>('APP_URL') || 'http://localhost:3000';
-      const logoPath: string = join(
-        __dirname,
-        '..',
-        '..',
-        'src',
-        'assets',
-        'images',
-        'logo.png',
-      );
       const fechaRegistro = new Date().toLocaleDateString('es-CO', {
         year: 'numeric',
         month: 'long',
@@ -55,13 +46,6 @@ export class MailService {
           fechaRegistro: fechaRegistro,
           url: appUrl,
         },
-        attachments: [
-          {
-            filename: 'logo.png',
-            path: logoPath,
-            cid: 'logo',
-          },
-        ],
       });
 
       this.logger.log(`Correo de bienvenida enviado a: ${user.email}`);
@@ -191,10 +175,16 @@ export class MailService {
         this.configService.get<string>('APP_URL') || 'http://localhost:3000';
       const riskLabel =
         loginInfo.risk === 'HIGH'
-          ? '🚨 ALTO'
+          ? 'ALTO'
           : loginInfo.risk === 'MEDIUM'
-            ? '⚠️ MEDIO'
-            : '✅ BAJO';
+            ? 'MEDIO'
+            : 'BAJO';
+      const riskColor =
+        loginInfo.risk === 'HIGH'
+          ? '#f1556c'
+          : loginInfo.risk === 'MEDIUM'
+            ? '#d99a1e'
+            : '#13806b';
 
       const location =
         [loginInfo.city, loginInfo.country].filter(Boolean).join(', ') ||
@@ -202,38 +192,20 @@ export class MailService {
 
       await this.mailerService.sendMail({
         to: user.email,
-        subject: `Alerta de seguridad: nuevo inicio de sesión - OOTS`,
-        html: `
-          <div style="font-family: Arial, sans-serif; max-width: 600px; margin: 0 auto; padding: 20px; background-color: #fafafa;">
-            <div style="background-color: #c0392b; color: white; padding: 20px; text-align: center; border-radius: 4px 4px 0 0;">
-              <h1 style="margin: 0; font-size: 22px;">🔐 Alerta de Seguridad</h1>
-              <p style="margin: 8px 0 0; font-size: 14px; opacity: 0.9;">Nuevo inicio de sesión detectado</p>
-            </div>
-            <div style="background: white; padding: 24px; border: 1px solid #e0e0e0; border-top: none; border-radius: 0 0 4px 4px;">
-              <p style="margin: 0 0 16px; font-size: 15px; color: #333;">
-                Hola <strong>${user.firstName} ${user.firstLastName}</strong>,
-              </p>
-              <p style="margin: 0 0 16px; color: #555;">
-                Se detectó un inicio de sesión desde una <strong>ubicación nueva</strong>:
-              </p>
-              <table style="width: 100%; border-collapse: collapse; margin-bottom: 20px;">
-                <tr style="background:#f8f8f8;"><td style="padding:8px 12px; color:#555; font-size:13px;">📍 Ubicación</td><td style="padding:8px 12px; font-size:13px; font-weight:bold;">${location}</td></tr>
-                <tr><td style="padding:8px 12px; color:#555; font-size:13px;">🌐 IP</td><td style="padding:8px 12px; font-size:13px;">${loginInfo.ip}</td></tr>
-                <tr style="background:#f8f8f8;"><td style="padding:8px 12px; color:#555; font-size:13px;">💻 Dispositivo</td><td style="padding:8px 12px; font-size:13px;">${loginInfo.device || 'Desconocido'}</td></tr>
-                <tr><td style="padding:8px 12px; color:#555; font-size:13px;">🔎 Navegador</td><td style="padding:8px 12px; font-size:13px;">${loginInfo.browser || 'Desconocido'}</td></tr>
-                <tr style="background:#f8f8f8;"><td style="padding:8px 12px; color:#555; font-size:13px;">🖥️ Sistema</td><td style="padding:8px 12px; font-size:13px;">${loginInfo.os || 'Desconocido'}</td></tr>
-                <tr><td style="padding:8px 12px; color:#555; font-size:13px;">📅 Fecha y hora</td><td style="padding:8px 12px; font-size:13px;">${loginInfo.date.toLocaleString('es-CO')}</td></tr>
-                <tr style="background:#f8f8f8;"><td style="padding:8px 12px; color:#555; font-size:13px;">⚠️ Nivel de riesgo</td><td style="padding:8px 12px; font-size:13px; font-weight:bold;">${riskLabel}</td></tr>
-              </table>
-              <p style="margin: 0 0 8px; color:#555; font-size:14px;">
-                ¿No fuiste tú? Cambia tu contraseña inmediatamente:
-              </p>
-              <a href="${appUrl}/auth/change-password"
-                 style="display:inline-block; background:#c0392b; color:white; text-decoration:none; padding:10px 22px; border-radius:4px; font-size:14px;">
-                Cambiar contraseña
-              </a>
-            </div>
-          </div>`,
+        subject: 'Alerta de seguridad: nuevo inicio de sesión - OOTS',
+        template: 'security-alert',
+        context: {
+          nombre: `${user.firstName} ${user.firstLastName}`,
+          location,
+          ip: loginInfo.ip,
+          device: loginInfo.device || 'Desconocido',
+          browser: loginInfo.browser || 'Desconocido',
+          os: loginInfo.os || 'Desconocido',
+          date: loginInfo.date.toLocaleString('es-CO'),
+          riskLabel,
+          riskColor,
+          changePasswordUrl: `${appUrl}/auth/change-password`,
+        },
       });
 
       this.logger.log(`Alerta de seguridad enviada a: ${user.email}`);

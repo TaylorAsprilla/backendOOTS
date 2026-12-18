@@ -1,0 +1,25 @@
+<!DOCTYPE html>
+<html lang="es">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta name="color-scheme" content="light" />
+    <title>{{title}}</title>
+  </head>
+  <body style="margin:0;padding:0;background-color:#f5f6f8;font-family:'Nunito',-apple-system,'Segoe UI',Roboto,Helvetica,Arial,sans-serif;">
+    <div style="display:none;max-height:0;overflow:hidden;opacity:0;color:#f5f6f8;">{{preheader}}</div>
+    <table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" bgcolor="#f5f6f8" style="background-color:#f5f6f8;">
+      <tr>
+        <td align="center" style="padding:32px 12px;">
+          <table role="presentation" width="600" cellpadding="0" cellspacing="0" border="0" style="width:100%;max-width:600px;background-color:#ffffff;border-radius:10px;overflow:hidden;border:1px solid #e9ecef;">
+            <tr>
+              <td align="center" bgcolor="{{#if headerColor}}{{headerColor}}{{else}}#6658dd{{/if}}" style="background-color:{{#if headerColor}}{{headerColor}}{{else}}#6658dd{{/if}};padding:32px 24px 28px;">
+                <img src="cid:logo" width="96" height="96" alt="OOTS" style="display:block;margin:0 auto 16px;border:0;border-radius:50%;background-color:#ffffff;" />
+                <h1 style="margin:0;font-size:24px;line-height:1.3;font-weight:700;color:#ffffff;">{{title}}</h1>
+                {{#if subtitle}}
+                <p style="margin:8px 0 0;font-size:14px;line-height:1.5;color:#e3e0fa;">{{subtitle}}</p>
+                {{/if}}
+              </td>
+            </tr>
+            <tr>
+              <td style="padding:32px 32px 12px;font-size:15px;line-height:1.65;color:#6c757d;">
